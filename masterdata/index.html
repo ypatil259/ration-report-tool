@@ -1,0 +1,1254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Ration Master CSV Updater (XLSX Merger &amp; Duplicate Checker)</title>
+    <!-- PapaParse for CSV parsing & generation -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.2/papaparse.min.js"></script>
+    <!-- SheetJS for XLSX parsing -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Arial, sans-serif;
+            margin: 20px;
+            background-color: #f5f7fa;
+            color: #2c3e50;
+        }
+
+        .container {
+            max-width: 1050px;
+            margin: 0 auto;
+        }
+
+        h1 {
+            text-align: center;
+            color: #2c3e50;
+            margin-bottom: 8px;
+        }
+
+        .subtitle {
+            text-align: center;
+            color: #636e72;
+            margin-top: 0;
+            margin-bottom: 20px;
+            font-size: 0.95em;
+        }
+
+        h2 {
+            text-align: center;
+            color: #34495e;
+            margin-top: 10px;
+            border-bottom: 2px solid #ddd;
+            padding-bottom: 6px;
+        }
+
+        h3 {
+            color: #2c3e50;
+            margin-top: 15px;
+        }
+
+        .section {
+            margin-bottom: 22px;
+            background: #ffffff;
+            padding: 18px 20px;
+            border-radius: 10px;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+        }
+
+        .section.warning-border {
+            border-left: 5px solid #e67e22;
+        }
+
+        .section.danger-border {
+            border-left: 5px solid #e74c3c;
+        }
+
+        .hidden {
+            display: none;
+        }
+
+        .input-group {
+            margin-bottom: 15px;
+        }
+
+        .input-group label {
+            display: block;
+            font-weight: 600;
+            margin-bottom: 5px;
+        }
+
+        input[type="file"], input[type="text"] {
+            padding: 9px;
+            border-radius: 6px;
+            border: 1px solid #ccc;
+            width: 100%;
+            box-sizing: border-box;
+            font-size: 0.95em;
+        }
+
+        .file-status {
+            margin-top: 5px;
+            font-size: 0.88em;
+            color: #27ae60;
+            font-weight: 500;
+        }
+
+        .file-status.warning {
+            color: #d35400;
+        }
+
+        .file-status.error {
+            color: #c0392b;
+        }
+
+        .options-box {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            padding: 12px 15px;
+            margin: 15px 0;
+        }
+
+        .options-box .option-group-title {
+            font-weight: 700;
+            margin-top: 10px;
+            margin-bottom: 6px;
+            color: #2c3e50;
+            font-size: 0.94em;
+        }
+
+        .options-box .option-group-title:first-child {
+            margin-top: 0;
+        }
+
+        .options-box label {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin: 6px 0;
+            cursor: pointer;
+            font-size: 0.93em;
+        }
+
+        .options-divider {
+            border: none;
+            border-top: 1px solid #e2e8f0;
+            margin: 12px 0;
+        }
+
+        .btn-row {
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-top: 14px;
+        }
+
+        button {
+            background-color: #27ae60;
+            color: white;
+            border: none;
+            padding: 11px 20px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: bold;
+            font-size: 0.95em;
+        }
+
+        button:hover:not(:disabled) {
+            background-color: #219150;
+        }
+
+        button:disabled {
+            background-color: #95a5a6;
+            cursor: not-allowed;
+        }
+
+        button.secondary {
+            background-color: #3498db;
+        }
+
+        button.secondary:hover:not(:disabled) {
+            background-color: #2980b9;
+        }
+
+        button.small-btn {
+            padding: 7px 14px;
+            font-size: 0.86em;
+        }
+
+        /* Summary stat cards */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+            gap: 12px;
+            margin-top: 15px;
+        }
+
+        .stat-card {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            padding: 14px;
+            text-align: center;
+        }
+
+        .stat-card.highlight {
+            background: #eafaf1;
+            border-color: #27ae60;
+        }
+
+        .stat-card.warn-card {
+            background: #fef5e7;
+            border-color: #e67e22;
+        }
+
+        .stat-card.danger-card {
+            background: #fdedec;
+            border-color: #e74c3c;
+        }
+
+        .stat-value {
+            font-size: 1.7em;
+            font-weight: 700;
+            color: #2c3e50;
+        }
+
+        .stat-card.highlight .stat-value {
+            color: #1e8449;
+        }
+
+        .stat-card.warn-card .stat-value {
+            color: #d35400;
+        }
+
+        .stat-card.danger-card .stat-value {
+            color: #c0392b;
+        }
+
+        .stat-label {
+            font-size: 0.84em;
+            color: #636e72;
+            margin-top: 4px;
+        }
+
+        /* Tables */
+        .table-wrap {
+            max-height: 400px;
+            overflow-y: auto;
+            margin-top: 12px;
+            border: 1px solid #e0e0e0;
+            border-radius: 6px;
+        }
+
+        table {
+            border-collapse: collapse;
+            width: 100%;
+            background: white;
+        }
+
+        th, td {
+            border: 1px solid #e0e0e0;
+            padding: 8px;
+            text-align: center;
+            font-size: 0.93em;
+        }
+
+        th {
+            background-color: #3498db;
+            color: white;
+            font-weight: 600;
+            position: sticky;
+            top: 0;
+            z-index: 1;
+        }
+
+        .dup-table th {
+            background-color: #d35400;
+        }
+
+        .elim-table th {
+            background-color: #c0392b;
+        }
+
+        tbody tr:nth-child(even) {
+            background-color: #f9f9f9;
+        }
+
+        tbody tr:hover {
+            background-color: #eef6ff;
+        }
+
+        .badge {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 0.8em;
+            font-weight: 600;
+        }
+
+        .badge-new {
+            background-color: #d4efdf;
+            color: #1e8449;
+        }
+
+        .badge-existing {
+            background-color: #eaecee;
+            color: #566573;
+        }
+
+        .badge-portability {
+            background-color: #fdebd0;
+            color: #b9770e;
+        }
+
+        .badge-first {
+            background-color: #d6eaf8;
+            color: #1b4f72;
+        }
+
+        .badge-dup-exact {
+            background-color: #fdebd0;
+            color: #b9770e;
+        }
+
+        .badge-dup-conflict {
+            background-color: #fadbd8;
+            color: #922b21;
+        }
+
+        .download-bar {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            flex-wrap: wrap;
+            margin-top: 15px;
+        }
+
+        .download-bar input[type="text"] {
+            flex: 1;
+            min-width: 240px;
+        }
+
+        .section-actions {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-top: 8px;
+        }
+
+        .note {
+            font-size: 0.88em;
+            color: #636e72;
+            margin-top: 8px;
+        }
+
+        .empty-msg {
+            text-align: center;
+            color: #636e72;
+            padding: 16px;
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="section">
+        <h1>Ration Master CSV Updater</h1>
+        <p class="subtitle">Detect duplicates in your Master CSV, choose whether to keep or eliminate them, and merge new unique RC Numbers from the XLSX report.</p>
+
+        <div class="input-group">
+            <label for="masterCsvInput">1. Upload Existing Master CSV file (RcNo, Scheme):</label>
+            <input type="file" id="masterCsvInput" accept=".csv">
+            <div id="csvStatus" class="file-status"></div>
+        </div>
+
+        <div class="input-group">
+            <label for="xlsxInput">2. Upload New Govt FPS Report (.xlsx / .xls):</label>
+            <input type="file" id="xlsxInput" accept=".xlsx,.xls">
+            <div id="xlsxStatus" class="file-status"></div>
+        </div>
+
+        <div class="options-box">
+            <div class="option-group-title">Duplicate Handling in Master CSV (Output File):</div>
+            <label>
+                <input type="radio" name="duplicateMode" value="keep" checked>
+                <strong>Keep duplicates</strong> in output CSV (preserve all existing CSV rows as-is)
+            </label>
+            <label>
+                <input type="radio" name="duplicateMode" value="eliminate_rc">
+                <strong>Eliminate duplicate RcNo</strong> (keep first occurrence, remove extra rows with the same RcNo even if Scheme differs)
+            </label>
+            <label>
+                <input type="radio" name="duplicateMode" value="eliminate_exact">
+                <strong>Eliminate exact duplicates only</strong> (remove only when both RcNo and Scheme are identical)
+            </label>
+
+            <hr class="options-divider">
+
+            <div class="option-group-title">XLSX Merge &amp; Output Options:</div>
+            <label>
+                <input type="checkbox" id="onlySelfCheckbox">
+                Only add <strong>Self</strong> shop cards from XLSX (skip Portability cards belonging to other FPS shops)
+            </label>
+            <label>
+                <input type="checkbox" id="sortOutputCheckbox">
+                Sort final CSV by Scheme, then RcNo (leave unchecked to keep existing CSV order and append new records at the end)
+            </label>
+        </div>
+
+        <div class="btn-row">
+            <button id="mergeBtn" disabled>Merge &amp; Preview</button>
+            <button id="mergeDownloadBtn" class="secondary" disabled>Merge &amp; Download Updated CSV</button>
+        </div>
+    </div>
+
+    <!-- CSV Duplicate Detection Section (shows immediately after CSV upload) -->
+    <div id="csvDuplicatesSection" class="section warning-border hidden">
+        <h2>Duplicates Found in Uploaded Master CSV (<span id="csvDupSummaryLabel">0</span>)</h2>
+        <div id="csvDuplicatesNote" class="note"></div>
+        <div id="csvDuplicatesContainer"></div>
+    </div>
+
+    <!-- Results Section -->
+    <div id="resultsSection" class="hidden">
+        <div class="section">
+            <h2>Merge Summary</h2>
+            <div class="stats-grid">
+                <div class="stat-card">
+                    <div class="stat-value" id="statExistingRows">0</div>
+                    <div class="stat-label">Original CSV Rows</div>
+                </div>
+                <div class="stat-card warn-card">
+                    <div class="stat-value" id="statCsvDupRows">0</div>
+                    <div class="stat-label">Duplicate Rows in CSV</div>
+                </div>
+                <div class="stat-card danger-card">
+                    <div class="stat-value" id="statEliminated">0</div>
+                    <div class="stat-label">Duplicates Eliminated</div>
+                </div>
+                <div class="stat-card highlight">
+                    <div class="stat-value" id="statNewAdded">0</div>
+                    <div class="stat-label">New Unique RcNo Added</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-value" id="statFinalTotal">0</div>
+                    <div class="stat-label">Final Output CSV Rows</div>
+                </div>
+            </div>
+
+            <div class="download-bar">
+                <input type="text" id="outputFilename" placeholder="Output CSV filename">
+                <button id="downloadCsvBtn">Download Updated CSV</button>
+            </div>
+            <div id="skippedInfo" class="note"></div>
+        </div>
+
+        <!-- Eliminated Records Section -->
+        <div id="eliminatedSection" class="section danger-border">
+            <h2>Eliminated Duplicate Records (<span id="eliminatedCountLabel">0</span>)</h2>
+            <div class="section-actions">
+                <div id="eliminatedNote" class="note" style="margin-top: 0;"></div>
+                <button id="downloadEliminatedBtn" class="secondary small-btn hidden">Download Eliminated Records (CSV)</button>
+            </div>
+            <div id="eliminatedRecordsContainer"></div>
+        </div>
+
+        <!-- Newly Added Records -->
+        <div class="section">
+            <h2>New Records Added from XLSX (<span id="newCountLabel">0</span>)</h2>
+            <div id="newRecordsContainer"></div>
+        </div>
+
+        <!-- Full Merged Preview -->
+        <div class="section">
+            <h2>Final Merged CSV Preview (<span id="mergedCountLabel">0</span>)</h2>
+            <button id="toggleFullPreviewBtn" class="secondary" style="margin-bottom: 10px;">Show Full Merged Table</button>
+            <div id="fullMergedContainer" class="hidden"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+let existingCsvRows = [];
+let existingCsvHeaders = ["RcNo", "Scheme"];
+let csvOriginalFilename = "RationMasterData_Updated.csv";
+let xlsxExtractedRows = [];
+
+let csvDuplicateGroups = []; // All rows belonging to duplicate RcNo groups in CSV
+let csvDuplicateExtraCount = 0;
+
+let lastEliminatedRecords = [];
+let lastNewRecords = [];
+let lastMergedRows = [];
+let hasMergedOnce = false;
+
+function normalizeKey(key) {
+    return (key === undefined || key === null ? "" : key)
+        .toString()
+        .toLowerCase()
+        .replace(/\(.*?\)/g, "")
+        .replace(/[^a-z0-9]/g, "")
+        .trim();
+}
+
+function cleanCellString(val) {
+    if (val === undefined || val === null) return "";
+    return val.toString().trim();
+}
+
+function escapeHtml(str) {
+    return (str === undefined || str === null ? "" : str.toString())
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+}
+
+function getSelectedDuplicateMode() {
+    const selected = document.querySelector('input[name="duplicateMode"]:checked');
+    return selected ? selected.value : "keep";
+}
+
+function updateActionButtons() {
+    const ready = existingCsvRows.length > 0 && xlsxExtractedRows.length > 0;
+    document.getElementById("mergeBtn").disabled = !ready;
+    document.getElementById("mergeDownloadBtn").disabled = !ready;
+}
+
+// Inspect uploaded CSV for duplicate RcNos (both exact & scheme-conflicting)
+function analyzeCsvDuplicates() {
+    const section = document.getElementById("csvDuplicatesSection");
+    const container = document.getElementById("csvDuplicatesContainer");
+    const summaryLabel = document.getElementById("csvDupSummaryLabel");
+    const noteEl = document.getElementById("csvDuplicatesNote");
+
+    csvDuplicateGroups = [];
+    csvDuplicateExtraCount = 0;
+
+    if (existingCsvRows.length === 0) {
+        section.classList.add("hidden");
+        return { uniqueDupRcCount: 0, extraRowsCount: 0, exactExtraCount: 0, conflictExtraCount: 0 };
+    }
+
+    const rcCol = existingCsvRows[0].__rcCol;
+    const schemeCol = existingCsvRows[0].__schemeCol;
+
+    // Group rows by RcNo
+    const byRc = new Map();
+    existingCsvRows.forEach(row => {
+        const rc = row[rcCol];
+        if (!byRc.has(rc)) {
+            byRc.set(rc, []);
+        }
+        byRc.get(rc).push(row);
+    });
+
+    let uniqueDupRcCount = 0;
+    let exactExtraCount = 0;
+    let conflictExtraCount = 0;
+
+    byRc.forEach((rowsForRc, rc) => {
+        if (rowsForRc.length > 1) {
+            uniqueDupRcCount++;
+            csvDuplicateExtraCount += (rowsForRc.length - 1);
+
+            const firstRow = rowsForRc[0];
+            const seenExactSchemes = new Set();
+
+            rowsForRc.forEach((row, idx) => {
+                const scheme = row[schemeCol] || "";
+                const schemeKey = scheme.toLowerCase();
+                let dupType = "First Occurrence";
+
+                if (idx > 0) {
+                    if (seenExactSchemes.has(schemeKey)) {
+                        dupType = "Exact Duplicate";
+                        exactExtraCount++;
+                    } else {
+                        dupType = "Different Scheme";
+                        conflictExtraCount++;
+                    }
+                }
+                seenExactSchemes.add(schemeKey);
+
+                csvDuplicateGroups.push({
+                    rcNo: rc,
+                    scheme: scheme,
+                    csvRowNum: row.__csvRowNum,
+                    occurrence: idx + 1,
+                    totalOccurrences: rowsForRc.length,
+                    dupType: dupType,
+                    firstRowNum: firstRow.__csvRowNum,
+                    firstScheme: firstRow[schemeCol] || "",
+                    rowData: row
+                });
+            });
+        }
+    });
+
+    // Sort duplicate table by RcNo then CSV Row #
+    csvDuplicateGroups.sort((a, b) => {
+        const rcCmp = a.rcNo.localeCompare(b.rcNo);
+        if (rcCmp !== 0) return rcCmp;
+        return a.csvRowNum - b.csvRowNum;
+    });
+
+    section.classList.remove("hidden");
+
+    if (uniqueDupRcCount === 0) {
+        section.classList.remove("warning-border");
+        summaryLabel.textContent = "0";
+        noteEl.textContent = "No duplicate RcNo entries found in the uploaded Master CSV.";
+        container.innerHTML = '<div class="empty-msg">Your Master CSV has no duplicate RC Numbers.</div>';
+    } else {
+        section.classList.add("warning-border");
+        summaryLabel.textContent = `${uniqueDupRcCount} RcNo / ${csvDuplicateExtraCount} extra rows`;
+        noteEl.textContent = `Found ${uniqueDupRcCount} RC Number(s) appearing multiple times (${exactExtraCount} exact duplicate row(s), ${conflictExtraCount} same-RcNo row(s) with different Scheme). Choose "Keep duplicates" or "Eliminate" above before generating the output file.`;
+
+        const wrap = document.createElement("div");
+        wrap.className = "table-wrap";
+
+        const table = document.createElement("table");
+        table.className = "dup-table";
+
+        const thead = document.createElement("thead");
+        thead.innerHTML = "<tr><th>S.No</th><th>CSV Row #</th><th>RcNo</th><th>Scheme</th><th>Occurrence</th><th>Duplicate Type</th></tr>";
+        table.appendChild(thead);
+
+        const tbody = document.createElement("tbody");
+        csvDuplicateGroups.forEach((item, idx) => {
+            const tr = document.createElement("tr");
+            let typeBadge = '<span class="badge badge-first">First Occurrence (Kept)</span>';
+            if (item.dupType === "Exact Duplicate") {
+                typeBadge = '<span class="badge badge-dup-exact">Exact Duplicate (Same RcNo &amp; Scheme)</span>';
+            } else if (item.dupType === "Different Scheme") {
+                typeBadge = '<span class="badge badge-dup-conflict">Same RcNo, Different Scheme</span>';
+            }
+
+            tr.innerHTML = `
+                <td>${idx + 1}</td>
+                <td>Row ${item.csvRowNum}</td>
+                <td>${escapeHtml(item.rcNo)}</td>
+                <td>${escapeHtml(item.scheme)}</td>
+                <td>#${item.occurrence} of ${item.totalOccurrences}</td>
+                <td>${typeBadge}</td>
+            `;
+            tbody.appendChild(tr);
+        });
+
+        table.appendChild(tbody);
+        wrap.appendChild(table);
+        container.innerHTML = "";
+        container.appendChild(wrap);
+    }
+
+    return {
+        uniqueDupRcCount,
+        extraRowsCount: csvDuplicateExtraCount,
+        exactExtraCount,
+        conflictExtraCount
+    };
+}
+
+// 1. Handle Master CSV Upload
+document.getElementById("masterCsvInput").addEventListener("change", function(e) {
+    const file = e.target.files[0];
+    const statusEl = document.getElementById("csvStatus");
+    statusEl.className = "file-status";
+
+    if (!file) {
+        existingCsvRows = [];
+        statusEl.textContent = "";
+        analyzeCsvDuplicates();
+        updateActionButtons();
+        return;
+    }
+
+    csvOriginalFilename = file.name;
+
+    Papa.parse(file, {
+        header: true,
+        dynamicTyping: false, // Preserve exact RC No string (no scientific notation)
+        skipEmptyLines: true,
+        complete: function(results) {
+            if (!results.data || results.data.length === 0) {
+                existingCsvRows = [];
+                statusEl.textContent = "No rows found in CSV file.";
+                statusEl.classList.add("error");
+                analyzeCsvDuplicates();
+                updateActionButtons();
+                return;
+            }
+
+            const fields = (results.meta && results.meta.fields) ? results.meta.fields : Object.keys(results.data[0]);
+            const rcCol = fields.find(f => {
+                const n = normalizeKey(f);
+                return n === "rcno" || n === "srcno" || n === "rcnumber";
+            });
+            const schemeCol = fields.find(f => normalizeKey(f) === "scheme");
+
+            if (!rcCol) {
+                existingCsvRows = [];
+                statusEl.textContent = "Error: Could not find 'RcNo' column in the CSV file.";
+                statusEl.classList.add("error");
+                analyzeCsvDuplicates();
+                updateActionButtons();
+                return;
+            }
+
+            existingCsvHeaders = fields.filter(Boolean);
+            existingCsvRows = [];
+
+            results.data.forEach((row, index) => {
+                if (cleanCellString(row[rcCol]) === "") return;
+                const copy = {};
+                existingCsvHeaders.forEach(h => {
+                    copy[h] = cleanCellString(row[h]);
+                });
+                copy.__rcCol = rcCol;
+                copy.__schemeCol = schemeCol || "Scheme";
+                copy.__csvRowNum = index + 2; // +1 for 1-based index, +1 for header row
+                existingCsvRows.push(copy);
+            });
+
+            const uniqueCount = new Set(existingCsvRows.map(r => r[rcCol])).size;
+            const dupStats = analyzeCsvDuplicates();
+
+            if (dupStats.extraRowsCount > 0) {
+                statusEl.textContent = `Loaded ${existingCsvRows.length} rows (${uniqueCount} unique RcNo) from ${file.name} — Found ${dupStats.uniqueDupRcCount} duplicate RcNo(s) (${dupStats.extraRowsCount} extra rows)!`;
+                statusEl.classList.add("warning");
+            } else {
+                statusEl.textContent = `Loaded ${existingCsvRows.length} rows (${uniqueCount} unique RcNo, no duplicates) from ${file.name}`;
+            }
+
+            updateActionButtons();
+            if (hasMergedOnce && xlsxExtractedRows.length > 0) {
+                performMerge();
+            }
+        },
+        error: function(err) {
+            existingCsvRows = [];
+            statusEl.textContent = "Error parsing CSV: " + err.message;
+            statusEl.classList.add("error");
+            analyzeCsvDuplicates();
+            updateActionButtons();
+        }
+    });
+});
+
+// 2. Handle XLSX Upload
+document.getElementById("xlsxInput").addEventListener("change", function(e) {
+    const file = e.target.files[0];
+    const statusEl = document.getElementById("xlsxStatus");
+    statusEl.className = "file-status";
+
+    if (!file) {
+        xlsxExtractedRows = [];
+        statusEl.textContent = "";
+        updateActionButtons();
+        return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = function(evt) {
+        try {
+            const data = new Uint8Array(evt.target.result);
+            const workbook = XLSX.read(data, { type: "array" });
+
+            if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
+                throw new Error("No sheets found in the XLSX file.");
+            }
+
+            const sheetName = workbook.SheetNames.includes("Report")
+                ? "Report"
+                : workbook.SheetNames[0];
+            const sheet = workbook.Sheets[sheetName];
+
+            const rawRows = XLSX.utils.sheet_to_json(sheet, {
+                header: 1,
+                raw: true,
+                defval: ""
+            });
+
+            parseXlsxRows(rawRows, file.name, statusEl);
+        } catch (err) {
+            console.error(err);
+            xlsxExtractedRows = [];
+            statusEl.textContent = "Error reading XLSX file: " + err.message;
+            statusEl.classList.add("error");
+            updateActionButtons();
+        }
+    };
+
+    reader.readAsArrayBuffer(file);
+});
+
+function parseXlsxRows(rawRows, fileName, statusEl) {
+    let headerRowIndex = -1;
+    for (let i = 0; i < Math.min(rawRows.length, 15); i++) {
+        const normalizedCells = rawRows[i].map(cell => normalizeKey(cell));
+        const hasRcNo = normalizedCells.includes("rcno") || normalizedCells.includes("srcno");
+        const hasScheme = normalizedCells.includes("scheme");
+        if (hasRcNo && hasScheme) {
+            headerRowIndex = i;
+            break;
+        }
+    }
+
+    if (headerRowIndex === -1) {
+        xlsxExtractedRows = [];
+        statusEl.textContent = "Error: Header row (RC No & Scheme) not found in XLSX file.";
+        statusEl.classList.add("error");
+        updateActionButtons();
+        return;
+    }
+
+    const headerRow = rawRows[headerRowIndex].map(h =>
+        cleanCellString(h).replace(/\n/g, " ")
+    );
+
+    const rcIdx = headerRow.findIndex(h => {
+        const n = normalizeKey(h);
+        return n === "rcno" || n === "srcno";
+    });
+    const schemeIdx = headerRow.findIndex(h => normalizeKey(h) === "scheme");
+    const portabilityIdx = headerRow.findIndex(h => normalizeKey(h) === "portability");
+
+    const extracted = [];
+    for (let r = headerRowIndex + 1; r < rawRows.length; r++) {
+        const row = rawRows[r];
+        if (!row || row.length === 0) continue;
+
+        const firstCell = cleanCellString(row[0]).toLowerCase();
+        if (firstCell === "total" || firstCell.startsWith("total")) continue;
+
+        const rcVal = rcIdx >= 0 ? cleanCellString(row[rcIdx]) : "";
+        const schemeVal = schemeIdx >= 0 ? cleanCellString(row[schemeIdx]) : "";
+        const portabilityVal = portabilityIdx >= 0 ? cleanCellString(row[portabilityIdx]) : "Self";
+
+        if (!rcVal) continue;
+
+        extracted.push({
+            RcNo: rcVal,
+            Scheme: schemeVal,
+            Portability: portabilityVal || "Self"
+        });
+    }
+
+    if (extracted.length === 0) {
+        xlsxExtractedRows = [];
+        statusEl.textContent = "No transaction rows found in XLSX file.";
+        statusEl.classList.add("error");
+        updateActionButtons();
+        return;
+    }
+
+    xlsxExtractedRows = extracted;
+    const uniqueXlsxRc = new Set(extracted.map(r => r.RcNo)).size;
+    statusEl.textContent = `Loaded ${extracted.length} transactions (${uniqueXlsxRc} unique RcNo) from ${fileName}`;
+    updateActionButtons();
+
+    if (hasMergedOnce && existingCsvRows.length > 0) {
+        performMerge();
+    }
+}
+
+// 3. Merge Logic: Handle CSV duplicates per selected option, then append unique new RcNos from XLSX
+function performMerge() {
+    if (existingCsvRows.length === 0 || xlsxExtractedRows.length === 0) {
+        alert("Please upload both the existing Master CSV file and the new XLSX file.");
+        return false;
+    }
+
+    const duplicateMode = getSelectedDuplicateMode(); // "keep", "eliminate_rc", "eliminate_exact"
+    const onlySelf = document.getElementById("onlySelfCheckbox").checked;
+    const sortOutput = document.getElementById("sortOutputCheckbox").checked;
+
+    const rcCol = existingCsvRows[0].__rcCol;
+    const schemeCol = existingCsvRows[0].__schemeCol;
+
+    const merged = [];
+    const eliminatedRecords = [];
+    const seenRcSet = new Set();
+
+    // Track first-seen rows for accurate elimination reason reporting
+    const firstSeenByRc = new Map();
+    const firstSeenByExact = new Map();
+
+    existingCsvRows.forEach(row => {
+        const rc = row[rcCol];
+        const scheme = row[schemeCol] || "";
+        const exactKey = rc + "||" + scheme.toLowerCase();
+
+        const cleanRow = {};
+        existingCsvHeaders.forEach(h => {
+            cleanRow[h] = row[h];
+        });
+
+        let shouldEliminate = false;
+        let reason = "";
+
+        if (duplicateMode === "eliminate_rc" && firstSeenByRc.has(rc)) {
+            shouldEliminate = true;
+            const orig = firstSeenByRc.get(rc);
+            if ((orig.scheme || "").toLowerCase() === scheme.toLowerCase()) {
+                reason = `Exact duplicate of CSV Row ${orig.csvRowNum} (${orig.scheme})`;
+            } else {
+                reason = `Duplicate RcNo of CSV Row ${orig.csvRowNum} (Kept Scheme: ${orig.scheme}, Removed: ${scheme})`;
+            }
+        } else if (duplicateMode === "eliminate_exact" && firstSeenByExact.has(exactKey)) {
+            shouldEliminate = true;
+            const orig = firstSeenByExact.get(exactKey);
+            reason = `Exact duplicate of CSV Row ${orig.csvRowNum} (${orig.scheme})`;
+        }
+
+        if (!firstSeenByRc.has(rc)) {
+            firstSeenByRc.set(rc, { csvRowNum: row.__csvRowNum, scheme: scheme });
+        }
+        if (!firstSeenByExact.has(exactKey)) {
+            firstSeenByExact.set(exactKey, { csvRowNum: row.__csvRowNum, scheme: scheme });
+        }
+
+        if (shouldEliminate) {
+            eliminatedRecords.push({
+                data: cleanRow,
+                csvRowNum: row.__csvRowNum,
+                rcNo: rc,
+                scheme: scheme,
+                reason: reason
+            });
+        } else {
+            merged.push({
+                data: cleanRow,
+                rcNo: rc,
+                scheme: scheme,
+                source: "Existing",
+                portability: "-"
+            });
+        }
+
+        seenRcSet.add(rc);
+    });
+
+    // Scan XLSX and collect unique new RcNos not already in CSV
+    const newRecords = [];
+    let skippedExisting = 0;
+    let skippedDuplicateInXlsx = 0;
+    let skippedPortability = 0;
+
+    const existingOriginalSet = new Set(seenRcSet);
+
+    xlsxExtractedRows.forEach(row => {
+        const rc = row.RcNo;
+        const scheme = row.Scheme;
+        const portability = row.Portability;
+
+        if (existingOriginalSet.has(rc)) {
+            skippedExisting++;
+            return;
+        }
+
+        if (onlySelf && portability.toLowerCase() !== "self") {
+            skippedPortability++;
+            return;
+        }
+
+        if (seenRcSet.has(rc)) {
+            skippedDuplicateInXlsx++;
+            return;
+        }
+
+        seenRcSet.add(rc);
+
+        const newCsvRow = {};
+        existingCsvHeaders.forEach(h => {
+            if (h === rcCol) {
+                newCsvRow[h] = rc;
+            } else if (h === schemeCol) {
+                newCsvRow[h] = scheme;
+            } else {
+                newCsvRow[h] = "";
+            }
+        });
+
+        const entry = {
+            data: newCsvRow,
+            rcNo: rc,
+            scheme: scheme,
+            source: "New (XLSX)",
+            portability: portability
+        };
+
+        newRecords.push(entry);
+        merged.push(entry);
+    });
+
+    if (sortOutput) {
+        merged.sort((a, b) => {
+            const schemeCmp = (a.scheme || "").localeCompare(b.scheme || "");
+            if (schemeCmp !== 0) return schemeCmp;
+            return (a.rcNo || "").localeCompare(b.rcNo || "");
+        });
+    }
+
+    lastEliminatedRecords = eliminatedRecords;
+    lastNewRecords = newRecords;
+    lastMergedRows = merged;
+    hasMergedOnce = true;
+
+    // Update UI stats
+    document.getElementById("statExistingRows").textContent = existingCsvRows.length;
+    document.getElementById("statCsvDupRows").textContent = csvDuplicateExtraCount;
+    document.getElementById("statEliminated").textContent = eliminatedRecords.length;
+    document.getElementById("statNewAdded").textContent = newRecords.length;
+    document.getElementById("statFinalTotal").textContent = merged.length;
+    document.getElementById("eliminatedCountLabel").textContent = eliminatedRecords.length;
+    document.getElementById("newCountLabel").textContent = newRecords.length;
+    document.getElementById("mergedCountLabel").textContent = merged.length;
+
+    let skippedParts = [`${skippedExisting} XLSX rows matched an existing RcNo in CSV`];
+    if (skippedDuplicateInXlsx > 0) {
+        skippedParts.push(`${skippedDuplicateInXlsx} duplicate transactions for newly added RcNos were merged`);
+    }
+    if (skippedPortability > 0) {
+        skippedParts.push(`${skippedPortability} non-Self portability rows were excluded`);
+    }
+    if (duplicateMode === "keep" && csvDuplicateExtraCount > 0) {
+        skippedParts.push(`${csvDuplicateExtraCount} duplicate CSV row(s) kept in output`);
+    } else if (eliminatedRecords.length > 0) {
+        skippedParts.push(`${eliminatedRecords.length} duplicate CSV row(s) eliminated from output`);
+    }
+    document.getElementById("skippedInfo").textContent = "Details: " + skippedParts.join(" | ") + ".";
+
+    // Default suggested download filename
+    const today = new Date().toISOString().slice(0, 10);
+    const baseName = csvOriginalFilename.replace(/\.csv$/i, "");
+    const suffix = eliminatedRecords.length > 0 ? "Deduplicated_Merged" : "Merged";
+    document.getElementById("outputFilename").value = `${baseName}_${suffix}_${today}.csv`;
+
+    renderEliminatedRecordsTable(eliminatedRecords, duplicateMode);
+    renderNewRecordsTable(newRecords);
+    renderFullMergedTable(merged);
+
+    document.getElementById("resultsSection").classList.remove("hidden");
+    return true;
+}
+
+function renderEliminatedRecordsTable(eliminatedRecords, duplicateMode) {
+    const container = document.getElementById("eliminatedRecordsContainer");
+    const noteEl = document.getElementById("eliminatedNote");
+    const dlBtn = document.getElementById("downloadEliminatedBtn");
+    container.innerHTML = "";
+
+    if (eliminatedRecords.length === 0) {
+        dlBtn.classList.add("hidden");
+        if (duplicateMode === "keep" && csvDuplicateExtraCount > 0) {
+            noteEl.textContent = `Duplicate elimination is OFF ("Keep duplicates" selected). All ${csvDuplicateExtraCount} duplicate row(s) from the CSV are kept in the output file.`;
+            container.innerHTML = '<div class="empty-msg">0 records eliminated. Select an "Eliminate" option above if you want duplicates removed from the output CSV.</div>';
+        } else if (duplicateMode === "eliminate_exact" && csvDuplicateExtraCount > 0) {
+            noteEl.textContent = `No exact duplicates (same RcNo & same Scheme) found. Note: ${csvDuplicateExtraCount} row(s) have the same RcNo with a different Scheme — choose "Eliminate duplicate RcNo" to remove those.`;
+            container.innerHTML = '<div class="empty-msg">0 exact duplicate records eliminated.</div>';
+        } else {
+            noteEl.textContent = "No duplicate records needed to be eliminated.";
+            container.innerHTML = '<div class="empty-msg">0 records eliminated.</div>';
+        }
+        return;
+    }
+
+    dlBtn.classList.remove("hidden");
+    noteEl.textContent = `The following ${eliminatedRecords.length} duplicate row(s) from your Master CSV were removed and will NOT appear in the downloaded output CSV:`;
+
+    const wrap = document.createElement("div");
+    wrap.className = "table-wrap";
+
+    const table = document.createElement("table");
+    table.className = "elim-table";
+
+    const thead = document.createElement("thead");
+    const headerCells = ["S.No", "Original CSV Row #"].concat(existingCsvHeaders).concat(["Elimination Reason"]);
+    thead.innerHTML = "<tr>" + headerCells.map(h => `<th>${escapeHtml(h)}</th>`).join("") + "</tr>";
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    eliminatedRecords.forEach((item, idx) => {
+        const tr = document.createElement("tr");
+        const dataCells = existingCsvHeaders.map(h => `<td>${escapeHtml(item.data[h] || "")}</td>`).join("");
+        tr.innerHTML = `
+            <td>${idx + 1}</td>
+            <td>Row ${item.csvRowNum}</td>
+            ${dataCells}
+            <td style="text-align: left;">${escapeHtml(item.reason)}</td>
+        `;
+        tbody.appendChild(tr);
+    });
+
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    container.appendChild(wrap);
+}
+
+function renderNewRecordsTable(newRecords) {
+    const container = document.getElementById("newRecordsContainer");
+    container.innerHTML = "";
+
+    if (newRecords.length === 0) {
+        container.innerHTML = '<div class="empty-msg">All RcNo records from the XLSX file already exist in your Master CSV. No new records to add.</div>';
+        return;
+    }
+
+    const wrap = document.createElement("div");
+    wrap.className = "table-wrap";
+
+    const table = document.createElement("table");
+    const thead = document.createElement("thead");
+    thead.innerHTML = "<tr><th>S.No</th><th>RcNo</th><th>Scheme</th><th>Portability</th></tr>";
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    newRecords.forEach((item, idx) => {
+        const tr = document.createElement("tr");
+        const isPort = item.portability && item.portability.toLowerCase() !== "self";
+        const portCell = isPort
+            ? `<span class="badge badge-portability">${escapeHtml(item.portability)}</span>`
+            : escapeHtml(item.portability || "Self");
+
+        tr.innerHTML = `
+            <td>${idx + 1}</td>
+            <td>${escapeHtml(item.rcNo)}</td>
+            <td>${escapeHtml(item.scheme)}</td>
+            <td>${portCell}</td>
+        `;
+        tbody.appendChild(tr);
+    });
+
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    container.appendChild(wrap);
+}
+
+function renderFullMergedTable(merged) {
+    const container = document.getElementById("fullMergedContainer");
+    container.innerHTML = "";
+
+    const wrap = document.createElement("div");
+    wrap.className = "table-wrap";
+
+    const table = document.createElement("table");
+    const thead = document.createElement("thead");
+    const headerCells = ["S.No"].concat(existingCsvHeaders).concat(["Status"]);
+    thead.innerHTML = "<tr>" + headerCells.map(h => `<th>${escapeHtml(h)}</th>`).join("") + "</tr>";
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    merged.forEach((item, idx) => {
+        const tr = document.createElement("tr");
+        const badge = item.source === "New (XLSX)"
+            ? '<span class="badge badge-new">New</span>'
+            : '<span class="badge badge-existing">Existing</span>';
+
+        const dataCells = existingCsvHeaders.map(h => `<td>${escapeHtml(item.data[h] || "")}</td>`).join("");
+        tr.innerHTML = `<td>${idx + 1}</td>${dataCells}<td>${badge}</td>`;
+        tbody.appendChild(tr);
+    });
+
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    container.appendChild(wrap);
+}
+
+function triggerCsvDownload(csvString, filename) {
+    const blob = new Blob([csvString], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.setAttribute("download", filename);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+}
+
+function downloadMergedCsv() {
+    if (lastMergedRows.length === 0) {
+        alert("No merged data available to download.");
+        return;
+    }
+
+    const rowsToExport = lastMergedRows.map(item => item.data);
+    const csvString = Papa.unparse({
+        fields: existingCsvHeaders,
+        data: rowsToExport
+    });
+
+    let filename = document.getElementById("outputFilename").value.trim();
+    if (!filename) {
+        filename = "RationMasterData_Merged.csv";
+    }
+    if (!filename.toLowerCase().endsWith(".csv")) {
+        filename += ".csv";
+    }
+
+    triggerCsvDownload(csvString, filename);
+}
+
+function downloadEliminatedCsv() {
+    if (lastEliminatedRecords.length === 0) return;
+
+    const exportFields = ["Original_CSV_Row"].concat(existingCsvHeaders).concat(["Elimination_Reason"]);
+    const rowsToExport = lastEliminatedRecords.map(item => {
+        const obj = { Original_CSV_Row: item.csvRowNum };
+        existingCsvHeaders.forEach(h => {
+            obj[h] = item.data[h] || "";
+        });
+        obj.Elimination_Reason = item.reason;
+        return obj;
+    });
+
+    const csvString = Papa.unparse({
+        fields: exportFields,
+        data: rowsToExport
+    });
+
+    const today = new Date().toISOString().slice(0, 10);
+    const baseName = csvOriginalFilename.replace(/\.csv$/i, "");
+    triggerCsvDownload(csvString, `${baseName}_Eliminated_Duplicates_${today}.csv`);
+}
+
+// Event Listeners
+document.getElementById("mergeBtn").addEventListener("click", function() {
+    performMerge();
+});
+
+document.getElementById("mergeDownloadBtn").addEventListener("click", function() {
+    if (performMerge()) {
+        downloadMergedCsv();
+    }
+});
+
+document.getElementById("downloadCsvBtn").addEventListener("click", function() {
+    downloadMergedCsv();
+});
+
+document.getElementById("downloadEliminatedBtn").addEventListener("click", function() {
+    downloadEliminatedCsv();
+});
+
+document.getElementById("toggleFullPreviewBtn").addEventListener("click", function() {
+    const container = document.getElementById("fullMergedContainer");
+    const isHidden = container.classList.contains("hidden");
+    container.classList.toggle("hidden");
+    this.textContent = isHidden ? "Hide Full Merged Table" : "Show Full Merged Table";
+});
+
+// Auto-refresh merge preview when user changes options after first merge
+document.querySelectorAll('input[name="duplicateMode"], #onlySelfCheckbox, #sortOutputCheckbox').forEach(el => {
+    el.addEventListener("change", function() {
+        if (hasMergedOnce && existingCsvRows.length > 0 && xlsxExtractedRows.length > 0) {
+            performMerge();
+        }
+    });
+});
+</script>
+</body>
+</html>
