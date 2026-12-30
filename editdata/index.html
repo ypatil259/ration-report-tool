@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <title>Excel Viewer, Column Filter &amp; Print Reporter</title>
-    <!-- SheetJS for XLSX / XLS parsing -->
+    <!-- SheetJS for binary XLSX / XLS parsing -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
     <style id="dynamicPageStyle">
         @page { size: auto; margin: 10mm; }
@@ -43,13 +43,6 @@
             border-bottom: 2px solid #ddd;
             padding-bottom: 5px;
             font-size: 1.2em;
-        }
-
-        h3 {
-            margin-top: 10px;
-            margin-bottom: 8px;
-            color: #2c3e50;
-            font-size: 1.02em;
         }
 
         .section {
@@ -478,6 +471,21 @@
             flex-wrap: wrap;
         }
 
+        .preview-banner {
+            background: #fff8e1;
+            border: 1px solid #f5cba7;
+            color: #7e5109;
+            padding: 8px 12px;
+            border-radius: 6px;
+            margin-top: 10px;
+            font-size: 0.88em;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
         /* Report Table */
         .table-container {
             overflow-x: auto;
@@ -647,14 +655,14 @@
     <!-- 1. Upload & Sheet Configuration (Not Printed) -->
     <div class="section no-print">
         <h1>Excel Viewer, Column Filter &amp; Print Reporter</h1>
-        <p class="subtitle">Upload any .xlsx or .xls file, apply multi-column filters, choose columns to print, and generate a clean printable report.</p>
+        <p class="subtitle">Upload any .xlsx or .xls file (including HTML-table .xls reports), preserve long numeric IDs as exact text, filter columns, and print clean reports.</p>
 
         <input type="file" id="excelFileInput" accept=".xlsx,.xls">
         <div id="fileStatus" class="file-status"></div>
 
         <div id="sheetConfigRow" class="control-row hidden">
             <div class="control-field">
-                <label for="sheetSelect">Sheet:</label>
+                <label for="sheetSelect">Sheet / Table:</label>
                 <select id="sheetSelect"></select>
             </div>
             <div class="control-field">
@@ -664,7 +672,7 @@
             <div class="control-field">
                 <label style="font-weight: normal; cursor: pointer;">
                     <input type="checkbox" id="skipTotalRowCheckbox" checked>
-                    Auto-skip trailing "Total" row
+                    Auto-skip trailing "Total" / footer banner rows
                 </label>
             </div>
             <button id="reloadSheetBtn" class="secondary small-btn">Apply Sheet Settings</button>
@@ -727,6 +735,15 @@
                     Include Filter Summary in Print
                 </label>
                 <label>
+                    Screen Rows:
+                    <select id="screenRowLimitSelect" style="padding: 4px 8px;">
+                        <option value="200">200</option>
+                        <option value="500" selected>500</option>
+                        <option value="1000">1000</option>
+                        <option value="0">All</option>
+                    </select>
+                </label>
+                <label>
                     Page:
                     <select id="pageOrientationSelect" style="padding: 4px 8px;">
                         <option value="auto">Auto</option>
@@ -741,6 +758,11 @@
             </div>
         </div>
 
+        <div id="previewLimitBanner" class="preview-banner no-print hidden">
+            <span id="previewLimitText"></span>
+            <button id="showAllRowsNowBtn" class="secondary small-btn">Show All Matching Rows</button>
+        </div>
+
         <!-- 5. Filtered Data Table (Directly Printed) -->
         <div class="table-container">
             <div id="reportTableContainer"></div>
@@ -750,18 +772,22 @@
 </div>
 
 <script>
-let currentWorkbook = null;
+// Unified parsed sheet store: { sheetName: Array<Array<string>> }
+let parsedSheets = {};
+let parsedSheetNames = [];
 let currentFileName = "";
+let currentFileFormat = "";
 let rawSheetRows = [];
 
-let columns = [];          // Array of { key, label, type: 'category'|'numeric'|'text', isSummable, sumEnabled, selected, uniqueValues: [{val, count}] }
+let columns = [];          // { key, label, type, isNumeric, isSummable, sumEnabled, selected, uniqueValues }
 let allRows = [];          // Array of row objects keyed by column.key
 let filteredRows = [];     // Filtered & sorted rows
 let filterState = {};      // Map of column.key -> filter config
 let sortState = { key: null, dir: "asc" };
+let filterDebounceTimer = null;
 
-// ID / metadata keywords that should NOT be summed by default even if digits
-const NON_SUMMABLE_NAME_REGEX = /(sl\s*no|sr\s*no|src\s*no|rc\s*no|rcno|receipt|card|id$|code|mobile|phone|aadhaar|aadhar|uid|pin|zip|year|portability|date|time|fps|shop)/i;
+// ID / metadata keywords that should NOT be summed by default
+const NON_SUMMABLE_NAME_REGEX = /(sl\s*no|sr\s*no|src\s*no|rc\s*no|rcno|rc\s*id|fps\s*id|member\s*id|receipt|card|\bid\b|id$|code|mobile|phone|aadhaar|aadhar|\buid\b|pin|zip|year|portability|date|time|fps|shop)/i;
 
 function cleanStr(val) {
     if (val === undefined || val === null) return "";
@@ -791,6 +817,146 @@ function formatTotalNumber(num) {
     return parseFloat(num.toFixed(3)).toString();
 }
 
+// Convert any JS number to a plain non-exponential string (never outputs 1.5e+11)
+function numberToPlainString(num) {
+    if (typeof num !== "number" || !isFinite(num)) return "";
+    const str = num.toString();
+    if (!/[eE]/.test(str)) return str;
+
+    const sign = num < 0 ? "-" : "";
+    const absStr = Math.abs(num).toExponential();
+    const parts = absStr.split(/[eE]/);
+    const mantissa = parts[0];
+    const exp = parseInt(parts[1], 10);
+
+    const dotParts = mantissa.split(".");
+    const intPart = dotParts[0];
+    const fracPart = dotParts[1] || "";
+    const digits = intPart + fracPart;
+    const decimalPos = intPart.length + exp;
+
+    if (decimalPos <= 0) {
+        return sign + "0." + "0".repeat(-decimalPos) + digits;
+    } else if (decimalPos >= digits.length) {
+        return sign + digits + "0".repeat(decimalPos - digits.length);
+    } else {
+        return sign + digits.slice(0, decimalPos) + "." + digits.slice(decimalPos);
+    }
+}
+
+// Extract exact string from a SheetJS cell without scientific notation
+function getCellExactString(cell) {
+    if (!cell) return "";
+
+    // String, boolean, or error cell -> preserve verbatim
+    if (cell.t === "s" || cell.t === "str" || cell.t === "b") {
+        return cleanStr(cell.v);
+    }
+
+    // JS Date cell
+    if (cell.t === "d" && cell.v instanceof Date && !isNaN(cell.v.getTime())) {
+        const y = cell.v.getFullYear();
+        const m = String(cell.v.getMonth() + 1).padStart(2, "0");
+        const d = String(cell.v.getDate()).padStart(2, "0");
+        return `${y}-${m}-${d}`;
+    }
+
+    // Numeric cell: prefer formatted text (cell.w) ONLY if it is NOT scientific notation
+    if (cell.t === "n") {
+        const formatted = cell.w !== undefined && cell.w !== null ? cleanStr(cell.w) : "";
+        const isExponential = /[eE][+-]?\d+/.test(formatted);
+        if (formatted !== "" && !isExponential) {
+            return formatted;
+        }
+        return numberToPlainString(cell.v);
+    }
+
+    if (cell.w !== undefined && cell.w !== null && !/[eE][+-]?\d+/.test(cell.w.toString())) {
+        return cleanStr(cell.w);
+    }
+    return cleanStr(cell.v);
+}
+
+// Read SheetJS worksheet into 2D array of exact strings
+function sheetToExactStringRows(sheet) {
+    if (!sheet || !sheet["!ref"]) return [];
+    const range = XLSX.utils.decode_range(sheet["!ref"]);
+    const rows = [];
+    for (let r = range.s.r; r <= range.e.r; r++) {
+        const row = [];
+        for (let c = range.s.c; c <= range.e.c; c++) {
+            const addr = XLSX.utils.encode_cell({ r, c });
+            row.push(getCellExactString(sheet[addr]));
+        }
+        rows.push(row);
+    }
+    return rows;
+}
+
+// Detect if an .xls file is actually an HTML table exported by a web portal (like AePDS)
+function isHtmlDisguisedExcel(uint8Array) {
+    if (uint8Array.length < 4) return false;
+    // ZIP (.xlsx) magic bytes: 50 4B 03 04
+    if (uint8Array[0] === 0x50 && uint8Array[1] === 0x4B && uint8Array[2] === 0x03 && uint8Array[3] === 0x04) {
+        return false;
+    }
+    // OLE2 Binary BIFF (.xls) magic bytes: D0 CF 11 E0
+    if (uint8Array[0] === 0xD0 && uint8Array[1] === 0xCF && uint8Array[2] === 0x11 && uint8Array[3] === 0xE0) {
+        return false;
+    }
+    const snippet = new TextDecoder("utf-8", { fatal: false }).decode(uint8Array.subarray(0, 2048));
+    return /<(?:!doctype\s+html|html|table|thead|tbody|tr)\b/i.test(snippet);
+}
+
+// Losslessly parse HTML-table .xls files using DOMParser (keeps EVERY cell as exact raw text)
+function parseHtmlExcelToSheets(htmlText) {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(htmlText, "text/html");
+    const tables = Array.from(doc.querySelectorAll("table"));
+
+    if (tables.length === 0) {
+        throw new Error("No HTML tables found inside this .xls file.");
+    }
+
+    const sheets = {};
+    const names = [];
+
+    tables.forEach((table, idx) => {
+        const trs = table.rows;
+        if (!trs || trs.length === 0) return;
+
+        const rows = [];
+        for (let r = 0; r < trs.length; r++) {
+            const cells = trs[r].cells;
+            const rowVals = [];
+            for (let c = 0; c < cells.length; c++) {
+                const text = cleanStr(cells[c].textContent);
+                rowVals.push(text);
+                // Preserve colspan width with blank placeholders so row structure matches Excel
+                const span = parseInt(cells[c].getAttribute("colspan"), 10);
+                if (span && span > 1) {
+                    for (let s = 1; s < span; s++) {
+                        rowVals.push("");
+                    }
+                }
+            }
+            rows.push(rowVals);
+        }
+
+        const sheetName = tables.length === 1
+            ? "Table 1"
+            : `Table ${idx + 1} (${rows.length} rows)`;
+        sheets[sheetName] = rows;
+        names.push(sheetName);
+    });
+
+    if (names.length === 0) {
+        throw new Error("Tables found in .xls file contain no rows.");
+    }
+
+    return { sheets, names };
+}
+
 // 1. Handle Excel Upload
 document.getElementById("excelFileInput").addEventListener("change", function(e) {
     const file = e.target.files[0];
@@ -800,30 +966,58 @@ document.getElementById("excelFileInput").addEventListener("change", function(e)
     if (!file) return;
 
     currentFileName = file.name;
+    statusEl.textContent = `Reading "${file.name}"...`;
+
     const reader = new FileReader();
 
     reader.onload = function(evt) {
         try {
-            const data = new Uint8Array(evt.target.result);
-            currentWorkbook = XLSX.read(data, { type: "array" });
+            const bytes = new Uint8Array(evt.target.result);
+            parsedSheets = {};
+            parsedSheetNames = [];
 
-            if (!currentWorkbook.SheetNames || currentWorkbook.SheetNames.length === 0) {
-                throw new Error("No worksheets found in this file.");
+            if (isHtmlDisguisedExcel(bytes)) {
+                currentFileFormat = "HTML-table XLS (exact text mode)";
+                const htmlText = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+                const result = parseHtmlExcelToSheets(htmlText);
+                parsedSheets = result.sheets;
+                parsedSheetNames = result.names;
+            } else {
+                currentFileFormat = "Excel Workbook (exact text mode)";
+                // raw: true prevents SheetJS from coercing string values in text-based formats
+                const workbook = XLSX.read(bytes, { type: "array", raw: true });
+                if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
+                    throw new Error("No worksheets found in this file.");
+                }
+                workbook.SheetNames.forEach(name => {
+                    parsedSheets[name] = sheetToExactStringRows(workbook.Sheets[name]);
+                    parsedSheetNames.push(name);
+                });
             }
 
             // Populate sheet selector
             const sheetSelect = document.getElementById("sheetSelect");
             sheetSelect.innerHTML = "";
-            currentWorkbook.SheetNames.forEach(name => {
+            parsedSheetNames.forEach(name => {
                 const opt = document.createElement("option");
                 opt.value = name;
                 opt.textContent = name;
                 sheetSelect.appendChild(opt);
             });
 
-            // Prefer "Report" sheet if present
-            if (currentWorkbook.SheetNames.includes("Report")) {
+            // Prefer "Report" sheet if present, otherwise pick sheet with the most rows
+            if (parsedSheetNames.includes("Report")) {
                 sheetSelect.value = "Report";
+            } else if (parsedSheetNames.length > 1) {
+                let bestName = parsedSheetNames[0];
+                let bestLen = (parsedSheets[bestName] || []).length;
+                parsedSheetNames.forEach(name => {
+                    if ((parsedSheets[name] || []).length > bestLen) {
+                        bestLen = parsedSheets[name].length;
+                        bestName = name;
+                    }
+                });
+                sheetSelect.value = bestName;
             }
 
             document.getElementById("sheetConfigRow").classList.remove("hidden");
@@ -860,19 +1054,11 @@ function detectHeaderRowIndex(rows) {
 }
 
 function loadSelectedSheet(autoDetectHeader) {
-    if (!currentWorkbook) return;
-
     const sheetName = document.getElementById("sheetSelect").value;
-    const sheet = currentWorkbook.Sheets[sheetName];
     const statusEl = document.getElementById("fileStatus");
     statusEl.className = "file-status";
 
-    // raw: false preserves Excel formatted dates & text strings cleanly
-    rawSheetRows = XLSX.utils.sheet_to_json(sheet, {
-        header: 1,
-        raw: false,
-        defval: ""
-    });
+    rawSheetRows = parsedSheets[sheetName] || [];
 
     if (!rawSheetRows || rawSheetRows.length === 0) {
         statusEl.textContent = `Sheet "${sheetName}" is empty.`;
@@ -914,8 +1100,15 @@ function loadSelectedSheet(autoDetectHeader) {
     headerRaw.forEach((cell, idx) => {
         let label = cleanStr(cell);
         if (!label) {
-            // Check if this column has any data below header before keeping it
-            const hasData = rawSheetRows.slice(headerRowIdx + 1).some(r => r && cleanStr(r[idx]) !== "");
+            // Check up to first 50 data rows to see if column actually has data
+            const sampleEnd = Math.min(rawSheetRows.length, headerRowIdx + 51);
+            let hasData = false;
+            for (let r = headerRowIdx + 1; r < sampleEnd; r++) {
+                if (rawSheetRows[r] && cleanStr(rawSheetRows[r][idx]) !== "") {
+                    hasData = true;
+                    break;
+                }
+            }
             if (!hasData) return;
             label = `Column ${idx + 1}`;
         }
@@ -942,21 +1135,35 @@ function loadSelectedSheet(autoDetectHeader) {
         const row = rawSheetRows[r];
         if (!row) continue;
 
-        const nonEmptyCount = parsedHeaders.filter(h => cleanStr(row[h.idx]) !== "").length;
+        let nonEmptyCount = 0;
+        for (let i = 0; i < parsedHeaders.length; i++) {
+            if (cleanStr(row[parsedHeaders[i].idx]) !== "") nonEmptyCount++;
+        }
         if (nonEmptyCount === 0) continue;
 
-        // Skip trailing Total footer row if enabled
+        // Skip trailing Total or single-cell footer banner rows (e.g., "Data Time: ...")
         if (skipTotalRow) {
-            const firstVal = cleanStr(row[parsedHeaders[0].idx]).toLowerCase();
-            if (firstVal === "total" || firstVal.startsWith("total ") || firstVal.startsWith("grand total")) {
+            const firstVal = cleanStr(row[parsedHeaders[0].idx]);
+            const firstLower = firstVal.toLowerCase();
+            if (
+                firstLower === "total" ||
+                firstLower.startsWith("total ") ||
+                firstLower.startsWith("grand total") ||
+                (nonEmptyCount === 1 && parsedHeaders.length > 2 && firstLower.startsWith("data time"))
+            ) {
+                continue;
+            }
+            // Skip single-cell spanning banner row at the very end
+            if (nonEmptyCount === 1 && parsedHeaders.length > 2 && r >= rawSheetRows.length - 2) {
                 continue;
             }
         }
 
         const obj = {};
-        parsedHeaders.forEach(h => {
+        for (let i = 0; i < parsedHeaders.length; i++) {
+            const h = parsedHeaders[i];
             obj[h.key] = cleanStr(row[h.idx]);
-        });
+        }
         allRows.push(obj);
     }
 
@@ -973,10 +1180,10 @@ function loadSelectedSheet(autoDetectHeader) {
         let numericCount = 0;
         let maxIntDigits = 0;
         let hasDecimal = false;
-        let hasZero = false;
+        let hasLeadingZero = false;
 
-        allRows.forEach(row => {
-            const v = row[h.key];
+        for (let i = 0; i < allRows.length; i++) {
+            const v = allRows[i][h.key];
             const displayVal = v === "" ? "(Blank)" : v;
             valCounts.set(displayVal, (valCounts.get(displayVal) || 0) + 1);
 
@@ -985,47 +1192,48 @@ function loadSelectedSheet(autoDetectHeader) {
                 const num = parseNumericValue(v);
                 if (num !== null) {
                     numericCount++;
-                    if (num === 0) hasZero = true;
                     const cleaned = v.replace(/,/g, "");
                     if (cleaned.includes(".")) hasDecimal = true;
                     const intPart = cleaned.split(".")[0].replace("-", "");
+                    if (intPart.length > 1 && intPart.startsWith("0")) hasLeadingZero = true;
                     if (intPart.length > maxIntDigits) maxIntDigits = intPart.length;
                 }
             }
-        });
+        }
 
         const isMostlyNumeric = nonEmpty > 0 && (numericCount / nonEmpty) >= 0.95;
-        const looksLikeId = NON_SUMMABLE_NAME_REGEX.test(h.label) || (!hasDecimal && maxIntDigits >= 10);
+        const looksLikeId = NON_SUMMABLE_NAME_REGEX.test(h.label) || hasLeadingZero || (!hasDecimal && maxIntDigits >= 10);
         const isSummable = isMostlyNumeric && !looksLikeId;
 
-        const uniqueValues = Array.from(valCounts.entries())
-            .map(([val, count]) => ({ val, count }))
-            .sort((a, b) => {
-                if (a.val === "(Blank)") return 1;
-                if (b.val === "(Blank)") return -1;
-                const na = parseNumericValue(a.val);
-                const nb = parseNumericValue(b.val);
-                if (na !== null && nb !== null) return na - nb;
-                return a.val.localeCompare(b.val);
-            });
-
+        const uniqueCount = valCounts.size;
+        let uniqueValues = [];
         let type = "text";
+
         if (isSummable) {
             type = "numeric";
-        } else if (uniqueValues.length <= 150 && !looksLikeId) {
+        } else if (uniqueCount <= 300) {
             type = "category";
-        } else if (uniqueValues.length <= 60) {
-            type = "category";
+            uniqueValues = Array.from(valCounts.entries())
+                .map(([val, count]) => ({ val, count }))
+                .sort((a, b) => {
+                    if (a.val === "(Blank)") return 1;
+                    if (b.val === "(Blank)") return -1;
+                    const na = parseNumericValue(a.val);
+                    const nb = parseNumericValue(b.val);
+                    if (na !== null && nb !== null && a.val.length < 15 && b.val.length < 15) {
+                        return na - nb;
+                    }
+                    return a.val.localeCompare(b.val);
+                });
         }
 
         return {
             key: h.key,
             label: h.label,
             type: type,
-            isNumeric: isMostlyNumeric,
+            isNumeric: isMostlyNumeric && !hasLeadingZero,
             isSummable: isSummable,
             sumEnabled: isSummable,
-            hasZero: hasZero,
             selected: true,
             uniqueValues: uniqueValues
         };
@@ -1035,7 +1243,7 @@ function loadSelectedSheet(autoDetectHeader) {
     filterState = {};
     columns.forEach(col => {
         if (col.type === "category") {
-            filterState[col.key] = { type: "category", selected: null }; // null means ALL selected
+            filterState[col.key] = { type: "category", selected: null };
         } else if (col.type === "numeric") {
             filterState[col.key] = { type: "numeric", min: "", max: "", nonZeroOnly: false };
         } else {
@@ -1046,7 +1254,7 @@ function loadSelectedSheet(autoDetectHeader) {
     sortState = { key: null, dir: "asc" };
     document.getElementById("globalSearchInput").value = "";
 
-    statusEl.textContent = `Loaded "${currentFileName}" (Sheet: ${sheetName}) — ${allRows.length} rows, ${columns.length} columns.`;
+    statusEl.textContent = `Loaded "${currentFileName}" (${currentFileFormat} | ${sheetName}) — ${allRows.length.toLocaleString()} rows, ${columns.length} columns.`;
 
     renderFilterUI();
     renderColumnSelectorUI();
@@ -1056,6 +1264,11 @@ function loadSelectedSheet(autoDetectHeader) {
     document.getElementById("printControlsSection").classList.remove("hidden");
 
     applyFiltersAndRender();
+}
+
+function scheduleFilterRender() {
+    clearTimeout(filterDebounceTimer);
+    filterDebounceTimer = setTimeout(applyFiltersAndRender, 150);
 }
 
 // 2. Render Per-Column Filter Controls
@@ -1099,7 +1312,7 @@ function renderFilterUI() {
             minInput.dataset.role = "min";
             minInput.addEventListener("input", () => {
                 filterState[col.key].min = minInput.value;
-                applyFiltersAndRender();
+                scheduleFilterRender();
             });
 
             const maxInput = document.createElement("input");
@@ -1109,7 +1322,7 @@ function renderFilterUI() {
             maxInput.dataset.role = "max";
             maxInput.addEventListener("input", () => {
                 filterState[col.key].max = maxInput.value;
-                applyFiltersAndRender();
+                scheduleFilterRender();
             });
 
             rangeRow.appendChild(minInput);
@@ -1135,7 +1348,7 @@ function renderFilterUI() {
             textInput.dataset.role = "text";
             textInput.addEventListener("input", () => {
                 filterState[col.key].query = textInput.value;
-                applyFiltersAndRender();
+                scheduleFilterRender();
             });
             card.appendChild(textInput);
         }
@@ -1177,6 +1390,7 @@ function buildMultiSelectDropdown(col) {
         list.innerHTML = "";
         const term = searchTerm.trim().toLowerCase();
         const selSet = filterState[col.key].selected;
+        const frag = document.createDocumentFragment();
 
         col.uniqueValues.forEach(item => {
             if (term && !item.val.toLowerCase().includes(term)) return;
@@ -1224,8 +1438,10 @@ function buildMultiSelectDropdown(col) {
 
             rowLabel.appendChild(left);
             rowLabel.appendChild(countSpan);
-            list.appendChild(rowLabel);
+            frag.appendChild(rowLabel);
         });
+
+        list.appendChild(frag);
     };
 
     searchInput.addEventListener("input", () => renderListItems(searchInput.value));
@@ -1396,14 +1612,13 @@ function renderColumnSelectorUI() {
         chk.addEventListener("change", () => {
             col.selected = chk.checked;
             chip.classList.toggle("selected", col.selected);
-            renderTable();
+            renderTable(false);
         });
 
         label.appendChild(chk);
         label.append(col.label);
         chip.appendChild(label);
 
-        // Allow toggling Sum (Σ) on numeric columns
         if (col.isNumeric) {
             const sumBtn = document.createElement("span");
             sumBtn.className = "sum-toggle" + (col.sumEnabled ? " active" : "");
@@ -1413,7 +1628,7 @@ function renderColumnSelectorUI() {
                 col.sumEnabled = !col.sumEnabled;
                 sumBtn.classList.toggle("active", col.sumEnabled);
                 sumBtn.title = col.sumEnabled ? "Included in Totals row (click to exclude)" : "Click to include in Totals row";
-                renderTable();
+                renderTable(false);
             });
             chip.appendChild(sumBtn);
         }
@@ -1426,7 +1641,8 @@ function renderColumnSelectorUI() {
 function applyFiltersAndRender() {
     const globalTerm = document.getElementById("globalSearchInput").value.trim().toLowerCase();
 
-    // Update active styling on filter cards
+    // Pre-compile active column filters for fast filtering on 25k+ rows
+    const activeFilters = [];
     columns.forEach(col => {
         const active = isFilterActive(col.key);
         const card = document.querySelector(`.filter-card[data-col-key="${CSS.escape(col.key)}"]`);
@@ -1435,48 +1651,72 @@ function applyFiltersAndRender() {
             const resetLink = card.querySelector(".filter-reset-link");
             if (resetLink) resetLink.classList.toggle("hidden", !active);
         }
-    });
-
-    filteredRows = allRows.filter(row => {
-        // Global search check
-        if (globalTerm) {
-            const matchedGlobal = columns.some(col =>
-                (row[col.key] || "").toLowerCase().includes(globalTerm)
-            );
-            if (!matchedGlobal) return false;
-        }
-
-        // Per-column filters (AND across columns)
-        for (const col of columns) {
+        if (active) {
             const st = filterState[col.key];
-            if (!st) continue;
-
-            const rawVal = row[col.key] || "";
-
-            if (st.type === "category" && st.selected !== null) {
-                const displayVal = rawVal === "" ? "(Blank)" : rawVal;
-                if (!st.selected.has(displayVal)) return false;
+            if (st.type === "category") {
+                activeFilters.push({ key: col.key, type: "category", selected: st.selected });
             } else if (st.type === "numeric") {
-                const hasMin = st.min !== "";
-                const hasMax = st.max !== "";
-                if (hasMin || hasMax || st.nonZeroOnly) {
-                    const num = parseNumericValue(rawVal);
-                    if (num === null) return false;
-                    if (st.nonZeroOnly && !(num > 0)) return false;
-                    if (hasMin && num < parseFloat(st.min)) return false;
-                    if (hasMax && num > parseFloat(st.max)) return false;
-                }
-            } else if (st.type === "text" && st.query.trim() !== "") {
-                // Support comma-separated OR terms (e.g., "272020217057, 272020217468")
+                activeFilters.push({
+                    key: col.key,
+                    type: "numeric",
+                    hasMin: st.min !== "",
+                    minVal: parseFloat(st.min),
+                    hasMax: st.max !== "",
+                    maxVal: parseFloat(st.max),
+                    nonZeroOnly: st.nonZeroOnly
+                });
+            } else if (st.type === "text") {
                 const tokens = st.query.split(",").map(t => t.trim().toLowerCase()).filter(Boolean);
-                const lowerVal = rawVal.toLowerCase();
-                if (tokens.length > 0 && !tokens.some(tok => lowerVal.includes(tok))) {
-                    return false;
+                if (tokens.length > 0) {
+                    activeFilters.push({ key: col.key, type: "text", tokens });
                 }
             }
         }
-        return true;
     });
+
+    if (!globalTerm && activeFilters.length === 0) {
+        filteredRows = allRows.slice();
+    } else {
+        filteredRows = allRows.filter(row => {
+            if (globalTerm) {
+                let matchedGlobal = false;
+                for (let i = 0; i < columns.length; i++) {
+                    if ((row[columns[i].key] || "").toLowerCase().includes(globalTerm)) {
+                        matchedGlobal = true;
+                        break;
+                    }
+                }
+                if (!matchedGlobal) return false;
+            }
+
+            for (let i = 0; i < activeFilters.length; i++) {
+                const f = activeFilters[i];
+                const rawVal = row[f.key] || "";
+
+                if (f.type === "category") {
+                    const displayVal = rawVal === "" ? "(Blank)" : rawVal;
+                    if (!f.selected.has(displayVal)) return false;
+                } else if (f.type === "numeric") {
+                    const num = parseNumericValue(rawVal);
+                    if (num === null) return false;
+                    if (f.nonZeroOnly && !(num > 0)) return false;
+                    if (f.hasMin && num < f.minVal) return false;
+                    if (f.hasMax && num > f.maxVal) return false;
+                } else if (f.type === "text") {
+                    const lowerVal = rawVal.toLowerCase();
+                    let matched = false;
+                    for (let t = 0; t < f.tokens.length; t++) {
+                        if (lowerVal.includes(f.tokens[t])) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if (!matched) return false;
+                }
+            }
+            return true;
+        });
+    }
 
     // Apply sort if active
     if (sortState.key) {
@@ -1487,16 +1727,16 @@ function applyFiltersAndRender() {
             const vb = b[key] || "";
             const na = parseNumericValue(va);
             const nb = parseNumericValue(vb);
-            if (na !== null && nb !== null) {
+            if (na !== null && nb !== null && va.length < 15 && vb.length < 15) {
                 return (na - nb) * dirMult;
             }
             return va.localeCompare(vb) * dirMult;
         });
     }
 
-    document.getElementById("filteredBadge").textContent = `${filteredRows.length} / ${allRows.length} rows`;
+    document.getElementById("filteredBadge").textContent = `${filteredRows.length.toLocaleString()} / ${allRows.length.toLocaleString()} rows`;
     updateReportMeta();
-    renderTable();
+    renderTable(false);
 }
 
 function buildActiveFilterSummary() {
@@ -1538,37 +1778,74 @@ function updateReportMeta() {
     const showInPrint = document.getElementById("showFilterMetaPrintCheckbox").checked;
     const filterParts = buildActiveFilterSummary();
 
-    let text = `Records: ${filteredRows.length} of ${allRows.length}`;
+    let text = `Records: ${filteredRows.length.toLocaleString()} of ${allRows.length.toLocaleString()}`;
     if (filterParts.length > 0) {
         text += `  |  Filters: ${filterParts.join(" ; ")}`;
     }
     metaEl.textContent = text;
     metaEl.classList.toggle("no-print", !showInPrint);
 
-    // Sync printable header text
     const headerVal = document.getElementById("printHeader").value.trim();
     const displayEl = document.getElementById("printHeaderDisplay");
     displayEl.textContent = headerVal;
     displayEl.style.display = headerVal ? "" : "none";
 }
 
-function renderTable() {
+function renderTable(forceRenderAll) {
     const container = document.getElementById("reportTableContainer");
+    const banner = document.getElementById("previewLimitBanner");
     container.innerHTML = "";
 
     const selectedCols = columns.filter(c => c.selected);
     if (selectedCols.length === 0) {
+        banner.classList.add("hidden");
         container.innerHTML = '<div class="empty-msg">Please select at least one column above to view and print.</div>';
         return;
     }
 
     if (filteredRows.length === 0) {
+        banner.classList.add("hidden");
         container.innerHTML = '<div class="empty-msg">No rows match the current filter criteria.</div>';
         return;
     }
 
     const addSerial = document.getElementById("addSerialColCheckbox").checked;
     const showTotals = document.getElementById("showTotalsCheckbox").checked;
+    const limitSetting = parseInt(document.getElementById("screenRowLimitSelect").value, 10) || 0;
+    const renderCount = (forceRenderAll || limitSetting === 0)
+        ? filteredRows.length
+        : Math.min(filteredRows.length, limitSetting);
+
+    if (!forceRenderAll && renderCount < filteredRows.length) {
+        document.getElementById("previewLimitText").textContent =
+            `Showing first ${renderCount.toLocaleString()} of ${filteredRows.length.toLocaleString()} matching rows on screen for fast performance (Totals, Print & CSV export always include all ${filteredRows.length.toLocaleString()} rows).`;
+        banner.classList.remove("hidden");
+    } else {
+        banner.classList.add("hidden");
+    }
+
+    // Calculate totals across ALL filtered rows (even when screen preview is limited)
+    const totals = {};
+    let hasAnySummableCol = false;
+    selectedCols.forEach(col => {
+        if (col.sumEnabled) {
+            totals[col.key] = 0;
+            hasAnySummableCol = true;
+        }
+    });
+
+    if (showTotals && hasAnySummableCol) {
+        for (let i = 0; i < filteredRows.length; i++) {
+            const row = filteredRows[i];
+            for (let c = 0; c < selectedCols.length; c++) {
+                const col = selectedCols[c];
+                if (col.sumEnabled) {
+                    const num = parseNumericValue(row[col.key]);
+                    if (num !== null) totals[col.key] += num;
+                }
+            }
+        }
+    }
 
     const table = document.createElement("table");
     const thead = document.createElement("thead");
@@ -1605,19 +1882,10 @@ function renderTable() {
     table.appendChild(thead);
 
     const tbody = document.createElement("tbody");
-    const totals = {};
-    let hasAnySummableCol = false;
-
-    selectedCols.forEach(col => {
-        if (col.sumEnabled) {
-            totals[col.key] = 0;
-            hasAnySummableCol = true;
-        }
-    });
-
     const frag = document.createDocumentFragment();
 
-    filteredRows.forEach((row, idx) => {
+    for (let idx = 0; idx < renderCount; idx++) {
+        const row = filteredRows[idx];
         const tr = document.createElement("tr");
 
         if (addSerial) {
@@ -1626,22 +1894,15 @@ function renderTable() {
             tr.appendChild(tdS);
         }
 
-        selectedCols.forEach(col => {
+        for (let c = 0; c < selectedCols.length; c++) {
             const td = document.createElement("td");
-            const val = row[col.key] || "";
-            td.textContent = val;
+            td.textContent = row[selectedCols[c].key] || "";
             tr.appendChild(td);
-
-            if (col.sumEnabled) {
-                const num = parseNumericValue(val);
-                if (num !== null) totals[col.key] += num;
-            }
-        });
+        }
 
         frag.appendChild(tr);
-    });
+    }
 
-    // Append bold Totals Row if enabled and at least one selected column is summable
     if (showTotals && hasAnySummableCol) {
         const totalTr = document.createElement("tr");
         totalTr.className = "totals-row";
@@ -1675,7 +1936,7 @@ function renderTable() {
     container.appendChild(table);
 }
 
-// 5. Export Filtered View as CSV
+// 5. Export Filtered View as CSV (all matching rows, exact strings)
 function exportFilteredCsv() {
     const selectedCols = columns.filter(c => c.selected);
     if (selectedCols.length === 0 || filteredRows.length === 0) {
@@ -1696,10 +1957,11 @@ function exportFilteredCsv() {
     const headers = (addSerial ? ["S.No"] : []).concat(selectedCols.map(c => c.label));
     lines.push(headers.map(escapeCsv).join(","));
 
-    filteredRows.forEach((row, idx) => {
+    for (let idx = 0; idx < filteredRows.length; idx++) {
+        const row = filteredRows[idx];
         const rowVals = (addSerial ? [idx + 1] : []).concat(selectedCols.map(c => row[c.key] || ""));
         lines.push(rowVals.map(escapeCsv).join(","));
-    });
+    }
 
     const blob = new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -1713,12 +1975,30 @@ function exportFilteredCsv() {
     URL.revokeObjectURL(url);
 }
 
+// Ensure browser Ctrl+P also renders all filtered rows before printing
+let expandedForPrint = false;
+window.addEventListener("beforeprint", function() {
+    const limitSetting = parseInt(document.getElementById("screenRowLimitSelect").value, 10) || 0;
+    if (limitSetting > 0 && filteredRows.length > limitSetting) {
+        expandedForPrint = true;
+        renderTable(true);
+    }
+    updateReportMeta();
+});
+
+window.addEventListener("afterprint", function() {
+    if (expandedForPrint) {
+        expandedForPrint = false;
+        renderTable(false);
+    }
+});
+
 // Event Listeners
 document.getElementById("sheetSelect").addEventListener("change", () => loadSelectedSheet(true));
 document.getElementById("reloadSheetBtn").addEventListener("click", () => loadSelectedSheet(false));
 document.getElementById("skipTotalRowCheckbox").addEventListener("change", () => loadSelectedSheet(false));
 
-document.getElementById("globalSearchInput").addEventListener("input", applyFiltersAndRender);
+document.getElementById("globalSearchInput").addEventListener("input", scheduleFilterRender);
 document.getElementById("clearAllFiltersBtn").addEventListener("click", clearAllFilters);
 
 document.getElementById("toggleFiltersBtn").addEventListener("click", function() {
@@ -1730,19 +2010,25 @@ document.getElementById("toggleFiltersBtn").addEventListener("click", function()
 document.getElementById("selectAllColsBtn").addEventListener("click", () => {
     columns.forEach(c => c.selected = true);
     renderColumnSelectorUI();
-    renderTable();
+    renderTable(false);
 });
 
 document.getElementById("deselectAllColsBtn").addEventListener("click", () => {
     columns.forEach(c => c.selected = false);
     renderColumnSelectorUI();
-    renderTable();
+    renderTable(false);
 });
 
-document.getElementById("addSerialColCheckbox").addEventListener("change", renderTable);
-document.getElementById("showTotalsCheckbox").addEventListener("change", renderTable);
+document.getElementById("addSerialColCheckbox").addEventListener("change", () => renderTable(false));
+document.getElementById("showTotalsCheckbox").addEventListener("change", () => renderTable(false));
 document.getElementById("showFilterMetaPrintCheckbox").addEventListener("change", updateReportMeta);
 document.getElementById("printHeader").addEventListener("input", updateReportMeta);
+document.getElementById("screenRowLimitSelect").addEventListener("change", () => renderTable(false));
+
+document.getElementById("showAllRowsNowBtn").addEventListener("click", () => {
+    document.getElementById("screenRowLimitSelect").value = "0";
+    renderTable(true);
+});
 
 document.getElementById("pageOrientationSelect").addEventListener("change", function() {
     const val = this.value;
@@ -1756,6 +2042,11 @@ document.getElementById("printReportBtn").addEventListener("click", function() {
     if (selectedCols.length === 0) {
         alert("Please select at least one column before printing.");
         return;
+    }
+    const limitSetting = parseInt(document.getElementById("screenRowLimitSelect").value, 10) || 0;
+    if (limitSetting > 0 && filteredRows.length > limitSetting) {
+        expandedForPrint = true;
+        renderTable(true);
     }
     updateReportMeta();
     window.print();
