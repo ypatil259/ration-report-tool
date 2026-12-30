@@ -996,4 +996,770 @@ function loadSelectedSheet(autoDetectHeader) {
 
         const isMostlyNumeric = nonEmpty > 0 && (numericCount / nonEmpty) >= 0.95;
         const looksLikeId = NON_SUMMABLE_NAME_REGEX.test(h.label) || (!hasDecimal && maxIntDigits >= 10);
-        const isSummable = isMostlyNumeric &&
+        const isSummable = isMostlyNumeric && !looksLikeId;
+
+        const uniqueValues = Array.from(valCounts.entries())
+            .map(([val, count]) => ({ val, count }))
+            .sort((a, b) => {
+                if (a.val === "(Blank)") return 1;
+                if (b.val === "(Blank)") return -1;
+                const na = parseNumericValue(a.val);
+                const nb = parseNumericValue(b.val);
+                if (na !== null && nb !== null) return na - nb;
+                return a.val.localeCompare(b.val);
+            });
+
+        let type = "text";
+        if (isSummable) {
+            type = "numeric";
+        } else if (uniqueValues.length <= 150 && !looksLikeId) {
+            type = "category";
+        } else if (uniqueValues.length <= 60) {
+            type = "category";
+        }
+
+        return {
+            key: h.key,
+            label: h.label,
+            type: type,
+            isNumeric: isMostlyNumeric,
+            isSummable: isSummable,
+            sumEnabled: isSummable,
+            hasZero: hasZero,
+            selected: true,
+            uniqueValues: uniqueValues
+        };
+    });
+
+    // Reset filter & sort state
+    filterState = {};
+    columns.forEach(col => {
+        if (col.type === "category") {
+            filterState[col.key] = { type: "category", selected: null }; // null means ALL selected
+        } else if (col.type === "numeric") {
+            filterState[col.key] = { type: "numeric", min: "", max: "", nonZeroOnly: false };
+        } else {
+            filterState[col.key] = { type: "text", query: "" };
+        }
+    });
+
+    sortState = { key: null, dir: "asc" };
+    document.getElementById("globalSearchInput").value = "";
+
+    statusEl.textContent = `Loaded "${currentFileName}" (Sheet: ${sheetName}) — ${allRows.length} rows, ${columns.length} columns.`;
+
+    renderFilterUI();
+    renderColumnSelectorUI();
+
+    document.getElementById("filtersSection").classList.remove("hidden");
+    document.getElementById("columnsSection").classList.remove("hidden");
+    document.getElementById("printControlsSection").classList.remove("hidden");
+
+    applyFiltersAndRender();
+}
+
+// 2. Render Per-Column Filter Controls
+function renderFilterUI() {
+    const grid = document.getElementById("filterGrid");
+    grid.innerHTML = "";
+
+    columns.forEach(col => {
+        const card = document.createElement("div");
+        card.className = "filter-card";
+        card.dataset.colKey = col.key;
+
+        const header = document.createElement("div");
+        header.className = "filter-card-header";
+
+        const title = document.createElement("span");
+        title.className = "filter-card-title";
+        title.title = col.label;
+        title.textContent = col.label;
+
+        const resetLink = document.createElement("span");
+        resetLink.className = "filter-reset-link hidden";
+        resetLink.textContent = "Reset";
+        resetLink.addEventListener("click", () => resetSingleFilter(col.key));
+
+        header.appendChild(title);
+        header.appendChild(resetLink);
+        card.appendChild(header);
+
+        if (col.type === "category") {
+            const dropdown = buildMultiSelectDropdown(col);
+            card.appendChild(dropdown);
+        } else if (col.type === "numeric") {
+            const rangeRow = document.createElement("div");
+            rangeRow.className = "num-range-row";
+
+            const minInput = document.createElement("input");
+            minInput.type = "number";
+            minInput.step = "any";
+            minInput.placeholder = "Min";
+            minInput.dataset.role = "min";
+            minInput.addEventListener("input", () => {
+                filterState[col.key].min = minInput.value;
+                applyFiltersAndRender();
+            });
+
+            const maxInput = document.createElement("input");
+            maxInput.type = "number";
+            maxInput.step = "any";
+            maxInput.placeholder = "Max";
+            maxInput.dataset.role = "max";
+            maxInput.addEventListener("input", () => {
+                filterState[col.key].max = maxInput.value;
+                applyFiltersAndRender();
+            });
+
+            rangeRow.appendChild(minInput);
+            rangeRow.appendChild(maxInput);
+            card.appendChild(rangeRow);
+
+            const nzLabel = document.createElement("label");
+            nzLabel.className = "nonzero-label";
+            const nzCheck = document.createElement("input");
+            nzCheck.type = "checkbox";
+            nzCheck.dataset.role = "nonzero";
+            nzCheck.addEventListener("change", () => {
+                filterState[col.key].nonZeroOnly = nzCheck.checked;
+                applyFiltersAndRender();
+            });
+            nzLabel.appendChild(nzCheck);
+            nzLabel.append(" Greater than 0 only (> 0)");
+            card.appendChild(nzLabel);
+        } else {
+            const textInput = document.createElement("input");
+            textInput.type = "text";
+            textInput.placeholder = "Filter text (comma for multiple)";
+            textInput.dataset.role = "text";
+            textInput.addEventListener("input", () => {
+                filterState[col.key].query = textInput.value;
+                applyFiltersAndRender();
+            });
+            card.appendChild(textInput);
+        }
+
+        grid.appendChild(card);
+    });
+}
+
+function buildMultiSelectDropdown(col) {
+    const wrapper = document.createElement("div");
+    wrapper.className = "ms-dropdown";
+
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "ms-toggle";
+    toggleBtn.innerHTML = `<span class="ms-toggle-label">All (${col.uniqueValues.length})</span><span>&#9662;</span>`;
+
+    const menu = document.createElement("div");
+    menu.className = "ms-menu hidden";
+
+    const searchInput = document.createElement("input");
+    searchInput.type = "text";
+    searchInput.className = "ms-search";
+    searchInput.placeholder = "Search values...";
+
+    const actions = document.createElement("div");
+    actions.className = "ms-actions";
+    const selectAllSpan = document.createElement("span");
+    selectAllSpan.textContent = "Select All";
+    const clearSpan = document.createElement("span");
+    clearSpan.textContent = "Clear";
+    actions.appendChild(selectAllSpan);
+    actions.appendChild(clearSpan);
+
+    const list = document.createElement("div");
+    list.className = "ms-list";
+
+    const renderListItems = (searchTerm = "") => {
+        list.innerHTML = "";
+        const term = searchTerm.trim().toLowerCase();
+        const selSet = filterState[col.key].selected;
+
+        col.uniqueValues.forEach(item => {
+            if (term && !item.val.toLowerCase().includes(term)) return;
+
+            const rowLabel = document.createElement("label");
+            rowLabel.className = "ms-item";
+
+            const left = document.createElement("span");
+            left.className = "ms-item-left";
+
+            const chk = document.createElement("input");
+            chk.type = "checkbox";
+            chk.value = item.val;
+            chk.checked = selSet === null || selSet.has(item.val);
+
+            chk.addEventListener("change", () => {
+                let currentSet = filterState[col.key].selected;
+                if (currentSet === null) {
+                    currentSet = new Set(col.uniqueValues.map(u => u.val));
+                }
+                if (chk.checked) {
+                    currentSet.add(item.val);
+                } else {
+                    currentSet.delete(item.val);
+                }
+                if (currentSet.size === col.uniqueValues.length) {
+                    filterState[col.key].selected = null;
+                } else {
+                    filterState[col.key].selected = currentSet;
+                }
+                updateDropdownToggleLabel(col, toggleBtn);
+                applyFiltersAndRender();
+            });
+
+            const textSpan = document.createElement("span");
+            textSpan.textContent = item.val;
+            textSpan.title = item.val;
+
+            left.appendChild(chk);
+            left.appendChild(textSpan);
+
+            const countSpan = document.createElement("span");
+            countSpan.className = "ms-item-count";
+            countSpan.textContent = `(${item.count})`;
+
+            rowLabel.appendChild(left);
+            rowLabel.appendChild(countSpan);
+            list.appendChild(rowLabel);
+        });
+    };
+
+    searchInput.addEventListener("input", () => renderListItems(searchInput.value));
+
+    selectAllSpan.addEventListener("click", () => {
+        const term = searchInput.value.trim().toLowerCase();
+        if (!term) {
+            filterState[col.key].selected = null;
+        } else {
+            let currentSet = filterState[col.key].selected
+                ? new Set(filterState[col.key].selected)
+                : new Set(col.uniqueValues.map(u => u.val));
+            col.uniqueValues.forEach(u => {
+                if (u.val.toLowerCase().includes(term)) currentSet.add(u.val);
+            });
+            filterState[col.key].selected = currentSet.size === col.uniqueValues.length ? null : currentSet;
+        }
+        renderListItems(searchInput.value);
+        updateDropdownToggleLabel(col, toggleBtn);
+        applyFiltersAndRender();
+    });
+
+    clearSpan.addEventListener("click", () => {
+        const term = searchInput.value.trim().toLowerCase();
+        if (!term) {
+            filterState[col.key].selected = new Set();
+        } else {
+            let currentSet = filterState[col.key].selected
+                ? new Set(filterState[col.key].selected)
+                : new Set(col.uniqueValues.map(u => u.val));
+            col.uniqueValues.forEach(u => {
+                if (u.val.toLowerCase().includes(term)) currentSet.delete(u.val);
+            });
+            filterState[col.key].selected = currentSet;
+        }
+        renderListItems(searchInput.value);
+        updateDropdownToggleLabel(col, toggleBtn);
+        applyFiltersAndRender();
+    });
+
+    toggleBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const wasHidden = menu.classList.contains("hidden");
+        closeAllDropdowns();
+        if (wasHidden) {
+            renderListItems(searchInput.value);
+            menu.classList.remove("hidden");
+            searchInput.focus();
+        }
+    });
+
+    menu.addEventListener("click", (ev) => ev.stopPropagation());
+
+    menu.appendChild(searchInput);
+    menu.appendChild(actions);
+    menu.appendChild(list);
+
+    wrapper.appendChild(toggleBtn);
+    wrapper.appendChild(menu);
+
+    wrapper._updateLabel = () => updateDropdownToggleLabel(col, toggleBtn);
+
+    return wrapper;
+}
+
+function updateDropdownToggleLabel(col, toggleBtn) {
+    const labelSpan = toggleBtn.querySelector(".ms-toggle-label");
+    const sel = filterState[col.key].selected;
+    if (sel === null) {
+        labelSpan.textContent = `All (${col.uniqueValues.length})`;
+    } else if (sel.size === 0) {
+        labelSpan.textContent = "None selected";
+    } else if (sel.size === 1) {
+        labelSpan.textContent = Array.from(sel)[0];
+    } else {
+        labelSpan.textContent = `${sel.size} of ${col.uniqueValues.length} selected`;
+    }
+}
+
+function closeAllDropdowns() {
+    document.querySelectorAll(".ms-menu").forEach(m => m.classList.add("hidden"));
+}
+
+document.addEventListener("click", closeAllDropdowns);
+
+function isFilterActive(colKey) {
+    const st = filterState[colKey];
+    if (!st) return false;
+    if (st.type === "category") return st.selected !== null;
+    if (st.type === "numeric") return st.min !== "" || st.max !== "" || st.nonZeroOnly;
+    if (st.type === "text") return st.query.trim() !== "";
+    return false;
+}
+
+function resetSingleFilter(colKey) {
+    const st = filterState[colKey];
+    if (!st) return;
+
+    const card = document.querySelector(`.filter-card[data-col-key="${CSS.escape(colKey)}"]`);
+    if (st.type === "category") {
+        st.selected = null;
+        if (card) {
+            const dd = card.querySelector(".ms-dropdown");
+            if (dd && dd._updateLabel) dd._updateLabel();
+        }
+    } else if (st.type === "numeric") {
+        st.min = "";
+        st.max = "";
+        st.nonZeroOnly = false;
+        if (card) {
+            card.querySelector('input[data-role="min"]').value = "";
+            card.querySelector('input[data-role="max"]').value = "";
+            card.querySelector('input[data-role="nonzero"]').checked = false;
+        }
+    } else if (st.type === "text") {
+        st.query = "";
+        if (card) {
+            card.querySelector('input[data-role="text"]').value = "";
+        }
+    }
+
+    applyFiltersAndRender();
+}
+
+function clearAllFilters() {
+    document.getElementById("globalSearchInput").value = "";
+    columns.forEach(col => {
+        const st = filterState[col.key];
+        const card = document.querySelector(`.filter-card[data-col-key="${CSS.escape(col.key)}"]`);
+        if (st.type === "category") {
+            st.selected = null;
+            if (card) {
+                const dd = card.querySelector(".ms-dropdown");
+                if (dd && dd._updateLabel) dd._updateLabel();
+            }
+        } else if (st.type === "numeric") {
+            st.min = "";
+            st.max = "";
+            st.nonZeroOnly = false;
+            if (card) {
+                card.querySelector('input[data-role="min"]').value = "";
+                card.querySelector('input[data-role="max"]').value = "";
+                card.querySelector('input[data-role="nonzero"]').checked = false;
+            }
+        } else if (st.type === "text") {
+            st.query = "";
+            if (card) {
+                card.querySelector('input[data-role="text"]').value = "";
+            }
+        }
+    });
+    applyFiltersAndRender();
+}
+
+// 3. Render Column Selector Chips
+function renderColumnSelectorUI() {
+    const container = document.getElementById("columnChips");
+    container.innerHTML = "";
+
+    columns.forEach(col => {
+        const chip = document.createElement("div");
+        chip.className = "col-chip" + (col.selected ? " selected" : "");
+
+        const label = document.createElement("label");
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.checked = col.selected;
+        chk.addEventListener("change", () => {
+            col.selected = chk.checked;
+            chip.classList.toggle("selected", col.selected);
+            renderTable();
+        });
+
+        label.appendChild(chk);
+        label.append(col.label);
+        chip.appendChild(label);
+
+        // Allow toggling Sum (Σ) on numeric columns
+        if (col.isNumeric) {
+            const sumBtn = document.createElement("span");
+            sumBtn.className = "sum-toggle" + (col.sumEnabled ? " active" : "");
+            sumBtn.textContent = "Σ";
+            sumBtn.title = col.sumEnabled ? "Included in Totals row (click to exclude)" : "Click to include in Totals row";
+            sumBtn.addEventListener("click", () => {
+                col.sumEnabled = !col.sumEnabled;
+                sumBtn.classList.toggle("active", col.sumEnabled);
+                sumBtn.title = col.sumEnabled ? "Included in Totals row (click to exclude)" : "Click to include in Totals row";
+                renderTable();
+            });
+            chip.appendChild(sumBtn);
+        }
+
+        container.appendChild(chip);
+    });
+}
+
+// 4. Filter, Sort & Render Table
+function applyFiltersAndRender() {
+    const globalTerm = document.getElementById("globalSearchInput").value.trim().toLowerCase();
+
+    // Update active styling on filter cards
+    columns.forEach(col => {
+        const active = isFilterActive(col.key);
+        const card = document.querySelector(`.filter-card[data-col-key="${CSS.escape(col.key)}"]`);
+        if (card) {
+            card.classList.toggle("active-filter", active);
+            const resetLink = card.querySelector(".filter-reset-link");
+            if (resetLink) resetLink.classList.toggle("hidden", !active);
+        }
+    });
+
+    filteredRows = allRows.filter(row => {
+        // Global search check
+        if (globalTerm) {
+            const matchedGlobal = columns.some(col =>
+                (row[col.key] || "").toLowerCase().includes(globalTerm)
+            );
+            if (!matchedGlobal) return false;
+        }
+
+        // Per-column filters (AND across columns)
+        for (const col of columns) {
+            const st = filterState[col.key];
+            if (!st) continue;
+
+            const rawVal = row[col.key] || "";
+
+            if (st.type === "category" && st.selected !== null) {
+                const displayVal = rawVal === "" ? "(Blank)" : rawVal;
+                if (!st.selected.has(displayVal)) return false;
+            } else if (st.type === "numeric") {
+                const hasMin = st.min !== "";
+                const hasMax = st.max !== "";
+                if (hasMin || hasMax || st.nonZeroOnly) {
+                    const num = parseNumericValue(rawVal);
+                    if (num === null) return false;
+                    if (st.nonZeroOnly && !(num > 0)) return false;
+                    if (hasMin && num < parseFloat(st.min)) return false;
+                    if (hasMax && num > parseFloat(st.max)) return false;
+                }
+            } else if (st.type === "text" && st.query.trim() !== "") {
+                // Support comma-separated OR terms (e.g., "272020217057, 272020217468")
+                const tokens = st.query.split(",").map(t => t.trim().toLowerCase()).filter(Boolean);
+                const lowerVal = rawVal.toLowerCase();
+                if (tokens.length > 0 && !tokens.some(tok => lowerVal.includes(tok))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    });
+
+    // Apply sort if active
+    if (sortState.key) {
+        const key = sortState.key;
+        const dirMult = sortState.dir === "asc" ? 1 : -1;
+        filteredRows.sort((a, b) => {
+            const va = a[key] || "";
+            const vb = b[key] || "";
+            const na = parseNumericValue(va);
+            const nb = parseNumericValue(vb);
+            if (na !== null && nb !== null) {
+                return (na - nb) * dirMult;
+            }
+            return va.localeCompare(vb) * dirMult;
+        });
+    }
+
+    document.getElementById("filteredBadge").textContent = `${filteredRows.length} / ${allRows.length} rows`;
+    updateReportMeta();
+    renderTable();
+}
+
+function buildActiveFilterSummary() {
+    const parts = [];
+    const globalTerm = document.getElementById("globalSearchInput").value.trim();
+    if (globalTerm) {
+        parts.push(`Search: "${globalTerm}"`);
+    }
+
+    columns.forEach(col => {
+        const st = filterState[col.key];
+        if (!st) return;
+
+        if (st.type === "category" && st.selected !== null) {
+            const vals = Array.from(st.selected);
+            if (vals.length === 0) {
+                parts.push(`${col.label}: None`);
+            } else if (vals.length <= 3) {
+                parts.push(`${col.label}: ${vals.join(", ")}`);
+            } else {
+                parts.push(`${col.label}: ${vals.length} selected`);
+            }
+        } else if (st.type === "numeric") {
+            const sub = [];
+            if (st.nonZeroOnly) sub.push("> 0");
+            if (st.min !== "") sub.push(`>= ${st.min}`);
+            if (st.max !== "") sub.push(`<= ${st.max}`);
+            if (sub.length > 0) parts.push(`${col.label}: ${sub.join(" & ")}`);
+        } else if (st.type === "text" && st.query.trim() !== "") {
+            parts.push(`${col.label} contains "${st.query.trim()}"`);
+        }
+    });
+
+    return parts;
+}
+
+function updateReportMeta() {
+    const metaEl = document.getElementById("reportMetaDisplay");
+    const showInPrint = document.getElementById("showFilterMetaPrintCheckbox").checked;
+    const filterParts = buildActiveFilterSummary();
+
+    let text = `Records: ${filteredRows.length} of ${allRows.length}`;
+    if (filterParts.length > 0) {
+        text += `  |  Filters: ${filterParts.join(" ; ")}`;
+    }
+    metaEl.textContent = text;
+    metaEl.classList.toggle("no-print", !showInPrint);
+
+    // Sync printable header text
+    const headerVal = document.getElementById("printHeader").value.trim();
+    const displayEl = document.getElementById("printHeaderDisplay");
+    displayEl.textContent = headerVal;
+    displayEl.style.display = headerVal ? "" : "none";
+}
+
+function renderTable() {
+    const container = document.getElementById("reportTableContainer");
+    container.innerHTML = "";
+
+    const selectedCols = columns.filter(c => c.selected);
+    if (selectedCols.length === 0) {
+        container.innerHTML = '<div class="empty-msg">Please select at least one column above to view and print.</div>';
+        return;
+    }
+
+    if (filteredRows.length === 0) {
+        container.innerHTML = '<div class="empty-msg">No rows match the current filter criteria.</div>';
+        return;
+    }
+
+    const addSerial = document.getElementById("addSerialColCheckbox").checked;
+    const showTotals = document.getElementById("showTotalsCheckbox").checked;
+
+    const table = document.createElement("table");
+    const thead = document.createElement("thead");
+    const headerRow = document.createElement("tr");
+
+    if (addSerial) {
+        const thSerial = document.createElement("th");
+        thSerial.className = "no-sort";
+        thSerial.textContent = "S.No";
+        headerRow.appendChild(thSerial);
+    }
+
+    selectedCols.forEach(col => {
+        const th = document.createElement("th");
+        let arrow = "";
+        if (sortState.key === col.key) {
+            arrow = sortState.dir === "asc" ? " ▲" : " ▼";
+        }
+        th.innerHTML = `${escapeHtml(col.label)}<span class="sort-arrow">${arrow}</span>`;
+        th.title = "Click to sort by " + col.label;
+        th.addEventListener("click", () => {
+            if (sortState.key === col.key) {
+                sortState.dir = sortState.dir === "asc" ? "desc" : "asc";
+            } else {
+                sortState.key = col.key;
+                sortState.dir = "asc";
+            }
+            applyFiltersAndRender();
+        });
+        headerRow.appendChild(th);
+    });
+
+    thead.appendChild(headerRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    const totals = {};
+    let hasAnySummableCol = false;
+
+    selectedCols.forEach(col => {
+        if (col.sumEnabled) {
+            totals[col.key] = 0;
+            hasAnySummableCol = true;
+        }
+    });
+
+    const frag = document.createDocumentFragment();
+
+    filteredRows.forEach((row, idx) => {
+        const tr = document.createElement("tr");
+
+        if (addSerial) {
+            const tdS = document.createElement("td");
+            tdS.textContent = idx + 1;
+            tr.appendChild(tdS);
+        }
+
+        selectedCols.forEach(col => {
+            const td = document.createElement("td");
+            const val = row[col.key] || "";
+            td.textContent = val;
+            tr.appendChild(td);
+
+            if (col.sumEnabled) {
+                const num = parseNumericValue(val);
+                if (num !== null) totals[col.key] += num;
+            }
+        });
+
+        frag.appendChild(tr);
+    });
+
+    // Append bold Totals Row if enabled and at least one selected column is summable
+    if (showTotals && hasAnySummableCol) {
+        const totalTr = document.createElement("tr");
+        totalTr.className = "totals-row";
+
+        let totalLabelPlaced = false;
+        if (addSerial) {
+            const tdLabel = document.createElement("td");
+            tdLabel.textContent = "Total";
+            totalTr.appendChild(tdLabel);
+            totalLabelPlaced = true;
+        }
+
+        selectedCols.forEach((col, i) => {
+            const td = document.createElement("td");
+            if (col.sumEnabled) {
+                td.textContent = formatTotalNumber(totals[col.key]);
+            } else if (!totalLabelPlaced && i === 0) {
+                td.textContent = "Total";
+                totalLabelPlaced = true;
+            } else {
+                td.textContent = "";
+            }
+            totalTr.appendChild(td);
+        });
+
+        frag.appendChild(totalTr);
+    }
+
+    tbody.appendChild(frag);
+    table.appendChild(tbody);
+    container.appendChild(table);
+}
+
+// 5. Export Filtered View as CSV
+function exportFilteredCsv() {
+    const selectedCols = columns.filter(c => c.selected);
+    if (selectedCols.length === 0 || filteredRows.length === 0) {
+        alert("No filtered data available to download.");
+        return;
+    }
+
+    const addSerial = document.getElementById("addSerialColCheckbox").checked;
+    const escapeCsv = (val) => {
+        const s = (val === undefined || val === null ? "" : val.toString());
+        if (s.includes(",") || s.includes('"') || s.includes("\n")) {
+            return '"' + s.replace(/"/g, '""') + '"';
+        }
+        return s;
+    };
+
+    const lines = [];
+    const headers = (addSerial ? ["S.No"] : []).concat(selectedCols.map(c => c.label));
+    lines.push(headers.map(escapeCsv).join(","));
+
+    filteredRows.forEach((row, idx) => {
+        const rowVals = (addSerial ? [idx + 1] : []).concat(selectedCols.map(c => row[c.key] || ""));
+        lines.push(rowVals.map(escapeCsv).join(","));
+    });
+
+    const blob = new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const baseName = (currentFileName || "Filtered_Report").replace(/\.(xlsx|xls)$/i, "");
+    a.href = url;
+    a.download = `${baseName}_Filtered.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+}
+
+// Event Listeners
+document.getElementById("sheetSelect").addEventListener("change", () => loadSelectedSheet(true));
+document.getElementById("reloadSheetBtn").addEventListener("click", () => loadSelectedSheet(false));
+document.getElementById("skipTotalRowCheckbox").addEventListener("change", () => loadSelectedSheet(false));
+
+document.getElementById("globalSearchInput").addEventListener("input", applyFiltersAndRender);
+document.getElementById("clearAllFiltersBtn").addEventListener("click", clearAllFilters);
+
+document.getElementById("toggleFiltersBtn").addEventListener("click", function() {
+    const body = document.getElementById("filtersBody");
+    const hidden = body.classList.toggle("hidden");
+    this.textContent = hidden ? "Show Filters" : "Hide Filters";
+});
+
+document.getElementById("selectAllColsBtn").addEventListener("click", () => {
+    columns.forEach(c => c.selected = true);
+    renderColumnSelectorUI();
+    renderTable();
+});
+
+document.getElementById("deselectAllColsBtn").addEventListener("click", () => {
+    columns.forEach(c => c.selected = false);
+    renderColumnSelectorUI();
+    renderTable();
+});
+
+document.getElementById("addSerialColCheckbox").addEventListener("change", renderTable);
+document.getElementById("showTotalsCheckbox").addEventListener("change", renderTable);
+document.getElementById("showFilterMetaPrintCheckbox").addEventListener("change", updateReportMeta);
+document.getElementById("printHeader").addEventListener("input", updateReportMeta);
+
+document.getElementById("pageOrientationSelect").addEventListener("change", function() {
+    const val = this.value;
+    document.getElementById("dynamicPageStyle").textContent = `@page { size: ${val}; margin: 10mm; }`;
+});
+
+document.getElementById("exportFilteredCsvBtn").addEventListener("click", exportFilteredCsv);
+
+document.getElementById("printReportBtn").addEventListener("click", function() {
+    const selectedCols = columns.filter(c => c.selected);
+    if (selectedCols.length === 0) {
+        alert("Please select at least one column before printing.");
+        return;
+    }
+    updateReportMeta();
+    window.print();
+});
+</script>
+</body>
+</html>
